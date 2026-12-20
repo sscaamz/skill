@@ -30,12 +30,13 @@ export function buildScene({ THREE, scene, paint, light, clayMode }) {
   ship.position.set(0, 0.1, -5.5);
   scene.add(ship);
 
-  // Soft circular rain droplets (NO pixel squares!)
+  // Soft circular rain droplets (NO pixel squares!) — seeded for determinism.
   const rainPos = new Float32Array(110 * 3);
+  const rainRand = shapes.makeRand(777);
   for (let i = 0; i < 110; i++) {
-    rainPos[i * 3] = (Math.random() - 0.5) * 14;
-    rainPos[i * 3 + 1] = Math.random() * 10;
-    rainPos[i * 3 + 2] = 4 - Math.random() * 16;
+    rainPos[i * 3] = (rainRand() - 0.5) * 14;
+    rainPos[i * 3 + 1] = rainRand() * 10;
+    rainPos[i * 3 + 2] = 4 - rainRand() * 16;
   }
   const rain = light.createSoftParticles(rainPos, { color: '#C2ECFF', size: 0.22, opacity: 0.65 });
   scene.add(rain);
