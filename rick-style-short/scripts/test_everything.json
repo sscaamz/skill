@@ -1,0 +1,49 @@
+{
+  "slug": "test-everything",
+  "title": "Test Everything — 7 Second Feature Demo",
+  "true_event": false,
+  "language": "en",
+  "voice": "en-US-GuyNeural",
+  "biome": "harbor_deck",
+  "mood": "emerald_storm",
+  "seed": 421,
+  "signText": "TEST DOCK",
+  "shots": [
+    {
+      "start": 0.0,
+      "end": 3.5,
+      "sceneModule": "./scenes/test_everything/shot_01_boat_action.js",
+      "mood": "emerald_storm",
+      "characters": [
+        { "name": "hero", "pos": [0, 0, -0.4], "outfit": "sailor", "pose": "run", "expression": "scared", "scale": 0.95 },
+        { "name": "sidekick", "pos": [1.6, 0, -0.9], "outfit": "civilian", "pose": "idle", "expression": "worried", "scale": 0.9 }
+      ],
+      "cameraKeyframes": [
+        { "t": 0.0, "pos": [1.2, 2.6, 7.6], "target": [0.0, 0.9, -1.4], "fov": 46 },
+        { "t": 0.5, "pos": [-1.0, 3.0, 6.2], "target": [0.2, 1.0, -1.6], "fov": 40 },
+        { "t": 1.0, "pos": [0.4, 2.2, 5.0], "target": [0.0, 0.8, -1.2], "fov": 38 }
+      ]
+    },
+    {
+      "start": 3.5,
+      "end": 7.0,
+      "sceneModule": "./scenes/test_everything/shot_02_ground_action.js",
+      "mood": "amber_sunset",
+      "characters": [
+        { "name": "hero", "pos": [0, 0, -0.4], "outfit": "sailor", "pose": "run", "expression": "tense", "scale": 0.95 },
+        { "name": "sidekick", "pos": [1.5, 0, -0.9], "outfit": "civilian", "pose": "run", "expression": "tense", "scale": 0.9 }
+      ],
+      "cameraKeyframes": [
+        { "t": 0.0, "pos": [-1.4, 2.6, 7.2], "target": [0.2, 1.0, -1.4], "fov": 44 },
+        { "t": 0.5, "pos": [1.0, 2.2, 5.8], "target": [0.8, 1.0, -1.6], "fov": 40 },
+        { "t": 1.0, "pos": [0.0, 2.0, 4.8], "target": [0.6, 0.9, -1.2], "fov": 36 }
+      ]
+    }
+  ],
+  "lines": [
+    { "text": "Quick, take the lantern!", "emotion": "scared", "speaker": "sidekick", "pause_after": 0.14, "states": { "sidekick": { "expression": "scared", "pose": "give", "heldItem": "lantern" }, "hero": { "expression": "worried", "pose": "receive", "heldItem": null } } },
+    { "text": "I have it!", "emotion": "determined", "speaker": "hero", "pause_after": 0.12, "states": { "hero": { "expression": "determined", "pose": "hold", "heldItem": "lantern" }, "sidekick": { "expression": "relieved", "pose": "idle", "heldItem": null } } },
+    { "text": "Now run!", "emotion": "tense", "speaker": "hero", "pause_after": 0.14, "states": { "hero": { "expression": "tense", "pose": "run" }, "sidekick": { "expression": "tense", "pose": "run" } } },
+    { "text": "We escaped!", "emotion": "triumphant", "speaker": "hero", "pause_after": 0.2, "states": { "hero": { "expression": "triumphant", "pose": "cheer" }, "sidekick": { "expression": "happy", "pose": "wave" } } }
+  ]
+}
