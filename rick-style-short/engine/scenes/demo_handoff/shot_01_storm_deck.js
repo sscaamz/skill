@@ -1,9 +1,10 @@
 // Shot 01 — Stormy pier at night: two keepers on a pitching boat, captain holds a lantern.
-// Demonstrates: vertex-displaced water, floating boat, character→vehicle parenting, grounded feet on deck.
+// Demonstrates: vertex-displaced water, floating boat, character→vehicle parenting,
+// grounded feet on deck, driving rain, fog, per-character expressions.
 export function buildScene({ THREE, scene, paint, light, shapes, makeCharacter, attachToParent, groundAtY, shot, clayMode }) {
   const mat = (c) => paint.createPaintedMaterial(c, { clayMode });
 
-  // Real animated vertex-displaced water (not a flat plane with puffs on top)
+  // Real animated vertex-displaced water (Gerstner waves, cel shaded)
   const wave = shapes.createLiquidWave({
     width: 44, height: 5.2, depth: 26,
     color: '#123046', deepColor: '#0A1B2B', shallowColor: '#4E8FAA', foamColor: '#CDE7F6',
@@ -49,6 +50,8 @@ export function buildScene({ THREE, scene, paint, light, shapes, makeCharacter, 
       lockCaptain.update(t);
       lockMate.update(t);
       // Feet stay glued to the deck even as the boat pitches (attachToParent handles it).
+      groundAtY(captain.group, 1.16, 0.03);
+      groundAtY(mate.group, 1.16, 0.03);
     },
   };
 }

@@ -162,7 +162,7 @@ rick-style-short/
   engine/layers/characters.js  # deterministic sticker rig (nameHash, no Math.random), articulated limbs, held props, PropSprite
   engine/layers/shapes.js      # vertex-displaced liquid (SwiftShader-safe, no dFdx/dfdy), buildings, vehicles, furniture, doors, fog, clouds
   engine/layers/light.js       # moods, bloom, soft particles, attachLightBeam
-  engine/layers/paint.js       # 4-band cel ramp, rim shader, gouache textures, outlines
+  engine/layers/paint.js       # 6-band cel ramp, rim shader, gouache textures, outlines
   engine/layers/camera.js      # spline rig + critically damped spring
   engine/layers/color.js       # kinetic captions (no social UI)
   engine/layers/world.js       # fallback diorama biome

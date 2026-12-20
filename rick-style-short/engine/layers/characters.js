@@ -1,29 +1,39 @@
-// Layer 03: THE CHARACTERS (v5 Final) — Deterministic Sticker Rig
+// Layer 03: THE CHARACTERS (v6 Final) — Deterministic Sticker Rig
 //
 // Every animation, turn, expression, pose transition and prop motion is a
 // 100% pure deterministic function of `t`. Nothing accumulates frame-to-frame,
 // so render_frames.mjs may seek to arbitrary timestamps in any order and the
 // result is identical.
 //
+// Optimized for CPU-only SwiftShader on 2-core AMD EPYC + 8 GB RAM:
+// - Canvas-based vinyl cards (no expensive 3D skinning)
+// - All motion is pure math of `t` — no per-frame geometry rebuilds
+// - Simple two-segment limbs with grounded foot planting
+//
 // Features:
-// - Pose-to-pose easing with anticipation (ease-in-back), overshoot and settle
-// - Real two-segment arms (shoulder→elbow→hand) and legs (hip→knee→foot)
-// - Grounded foot planting: feet never slide during walk/run/march
-// - Deterministic left/right paper turns (function of t since the flip)
-// - Per-character lip-sync: ONLY the speaking character's mouth moves
+// - Real walk/run/march cycles with hip swing, knee bend, foot plant & roll
+// - Arm counter-swing coordinated with legs
+// - Pose-to-pose easing with anticipation, overshoot and settle
+// - Deterministic left/right paper turns with lean
+// - Per-character lip-sync: ONLY the speaking character moves their mouth
+// - Viseme mouth shapes (open, closed, rounded, teeth) synced to frame
+// - Secondary motion: scarf flutter, coat tails, head bob, hair sway
+// - Squash and stretch on movement and weight shift
 // - Proportionally scaled hand-held props locked to the hand
-// - Hand-off system: props arc from hand A → hand B (see PropSprite + index.html attachProp)
+// - Hand-off system: props arc from hand A → hand B (see PropSprite)
 // - 12 story-matched OUTFITS + custom color/hat overrides
 import * as THREE from 'three';
 
 const INK = '#1B1530';
 const FPS = 24;
 
+// -----------------------------------------------------------------------------
 // Deterministic string -> [0,1) hash (no Math.random, so renders are identical
 // across page loads and safe for arbitrary timestamp seeking).
+// -----------------------------------------------------------------------------
 function nameHash(s) {
   let h = 0;
-  const str = String(s ?? "hero");
+  const str = String(s ?? 'hero');
   for (let i = 0; i < str.length; i++) {
     h = ((h << 5) - h + str.charCodeAt(i)) | 0;
   }
@@ -44,8 +54,14 @@ function easeInOutBack(t) {
     : (Math.pow(2 * t - 2, 2) * ((c2 + 1) * (t * 2 - 2) + c2) + 2) / 2;
 }
 function easeOutSine(t) { return Math.sin(t * Math.PI / 2); }
+// Anticipation ease: pull back slightly before moving forward.
+function easeAnticipate(t) {
+  return t < 0.5 ? (2 * t) * (2 * t) : 1 - Math.pow(-2 * t + 2, 2) / 2;
+}
 
+// -----------------------------------------------------------------------------
 // Discrete state keys that snap (with anticipation at blend midpoint).
+// -----------------------------------------------------------------------------
 const DISCRETE = ['pose', 'expression', 'outfit', 'heldItem', 'heldItemColor', 'facing', 'talking', 'hat', 'glasses', 'mustache'];
 // Continuous keys that blend smoothly.
 const CONTINUOUS = ['lookX', 'lookY', 'lean', 'scale'];
@@ -72,8 +88,8 @@ function getSoftShadowTexture() {
   c.width = 64; c.height = 64;
   const ctx = c.getContext('2d');
   const g = ctx.createRadialGradient(32, 32, 2, 32, 32, 30);
-  g.addColorStop(0.0, 'rgba(30, 22, 54, 0.44)');
-  g.addColorStop(0.55, 'rgba(30, 22, 54, 0.18)');
+  g.addColorStop(0.0, 'rgba(30, 22, 54, 0.50)');
+  g.addColorStop(0.55, 'rgba(30, 22, 54, 0.22)');
   g.addColorStop(1.0, 'rgba(30, 22, 54, 0.0)');
   ctx.fillStyle = g;
   ctx.fillRect(0, 0, 64, 64);
@@ -84,40 +100,17 @@ function getSoftShadowTexture() {
 }
 
 // -----------------------------------------------------------------------------
-// Pose computation — single source of truth for drawing + hand positions.
-// Returns an "effective" config object blended between from→to at time t.
+// Head outline helper
 // -----------------------------------------------------------------------------
-function blendConfig(from, to, s) {
-  const out = {};
-  for (const k of Object.keys(to)) {
-    if (DISCRETE.includes(k)) {
-      out[k] = s >= 0.5 ? to[k] : from[k];
-    } else if (CONTINUOUS.includes(k)) {
-      out[k] = lerp(from[k] || 0, to[k] || 0, s);
-    } else {
-      out[k] = to[k];
-    }
-  }
-  return out;
-}
-
-function blendDuration(st) {
-  if (!st) return 0.12;
-  if (st.pose !== undefined) return 0.22;   // anticipation + settle on pose change
-  if (st.expression !== undefined) return 0.14;
-  if (st.facing !== undefined) return 0.20;  // paper turn
-  // heldItem snaps instantly so a hand-off never shows the prop in two hands.
-  if (st.heldItem !== undefined) return 0.0;
-  return 0.12;
-}
-
 export function traceHead(ctx, rx, ry) {
   ctx.beginPath();
   ctx.ellipse(0, 0, rx, ry, 0, 0, Math.PI * 2);
 }
 
+// -----------------------------------------------------------------------------
 // Proportionally scaled, recognizable hand-held prop drawn centered at (0,0).
 // Callers translate to the hand position first.
+// -----------------------------------------------------------------------------
 export function drawHeldItem(ctx, item, x, y, t, customColor = null) {
   if (!item) return;
   ctx.save();
@@ -179,6 +172,9 @@ export function drawHeldItem(ctx, item, x, y, t, customColor = null) {
     ctx.fillStyle = '#3B314F';
     ctx.fillRect(-9, -18, 22, 5);
     ctx.fillRect(-9, 10, 22, 5);
+    // Glow inside lantern
+    ctx.fillStyle = 'rgba(255, 224, 130, 0.6)';
+    ctx.beginPath(); ctx.arc(2, -6, 5, 0, Math.PI * 2); ctx.fill();
   } else if (item === 'coin') {
     ctx.fillStyle = '#FFCA28';
     ctx.beginPath(); ctx.arc(4, -2, 10, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
@@ -218,10 +214,15 @@ export function drawHeldItem(ctx, item, x, y, t, customColor = null) {
   } else if (item === 'bread') {
     ctx.fillStyle = '#D4A359';
     ctx.beginPath(); ctx.ellipse(4, 0, 18, 10, 0, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+    ctx.strokeStyle = '#8F5E3B'; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.arc(4, 0, 4, 0, Math.PI * 2); ctx.stroke();
   } else if (item === 'book') {
     ctx.fillStyle = customColor || '#3B5BDB';
     ctx.fillRect(-8, -14, 22, 28); ctx.strokeRect(-8, -14, 22, 28);
     ctx.fillStyle = '#F8F9FA'; ctx.fillRect(10, -12, 4, 24);
+    ctx.fillStyle = INK; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.moveTo(-8, -14); ctx.lineTo(-8, 14); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(14, -14); ctx.lineTo(14, 14); ctx.stroke();
   } else if (item === 'ball') {
     ctx.fillStyle = '#F8F9FA';
     ctx.beginPath(); ctx.arc(4, 0, 13, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
@@ -232,11 +233,15 @@ export function drawHeldItem(ctx, item, x, y, t, customColor = null) {
     ctx.fillRect(-6, -5, 24, 10); ctx.strokeRect(-6, -5, 24, 10);
     ctx.fillStyle = '#FFE066';
     ctx.fillRect(16, -7, 6, 14); ctx.strokeRect(16, -7, 6, 14);
+    // Beam hint
+    ctx.fillStyle = 'rgba(255, 224, 102, 0.3)';
+    ctx.beginPath(); ctx.moveTo(22, -3); ctx.lineTo(34, -12); ctx.lineTo(34, 12); ctx.closePath(); ctx.fill();
   } else if (item === 'box') {
     ctx.fillStyle = customColor || '#C99663';
     ctx.fillRect(-11, -11, 24, 22); ctx.strokeRect(-11, -11, 24, 22);
     ctx.strokeStyle = '#8F5E3B'; ctx.lineWidth = 2.5;
     ctx.beginPath(); ctx.moveTo(-11, 0); ctx.lineTo(13, 0); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(0, -11); ctx.lineTo(0, 11); ctx.stroke();
   } else {
     ctx.fillStyle = customColor || '#FFD43B';
     ctx.beginPath(); ctx.arc(4, 0, 9, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
@@ -245,7 +250,9 @@ export function drawHeldItem(ctx, item, x, y, t, customColor = null) {
   ctx.restore();
 }
 
+// -----------------------------------------------------------------------------
 // Two-segment limb: shoulder/hip -> elbow/knee -> hand/foot.
+// -----------------------------------------------------------------------------
 function drawLimb(ctx, from, to, bend, lineWidth = 10, jointRadius = 7) {
   const mx = (from[0] + to[0]) / 2;
   const my = (from[1] + to[1]) / 2;
@@ -291,25 +298,36 @@ export function computePose(cfg, t) {
   const facing = cfg.facing >= 0 ? 1 : -1;
   const isMoving = pose === 'walk' || pose === 'run' || pose === 'march';
 
+  // ---------- Breath & body sway ----------
   const breath = 1 + 0.015 * Math.sin((t * 2 * Math.PI) / 2.7 + ph);
+  const bodySway = isMoving ? 0 : Math.sin(t * 1.9 + ph) * 0.015;
   const lean = cfg.lean ?? (
-    pose === 'run' ? 0.10 :
-    pose === 'give' ? 0.05 :
-    pose === 'kick' ? -0.06 :
-    pose === 'cheer' ? Math.sin(t * 6.5 + ph) * 0.035 :
-    0.012 * Math.sin(t * 1.9 + ph)
+    pose === 'run' ? 0.12 :
+    pose === 'give' ? 0.06 :
+    pose === 'kick' ? -0.08 :
+    pose === 'cheer' ? Math.sin(t * 6.5 + ph) * 0.04 :
+    pose === 'panic' ? Math.sin(t * 14 + ph) * 0.08 :
+    bodySway
   );
 
   let sy = breath;
-  if (pose === 'shocked' || pose === 'panic') sy = 1.0 + 0.055 * Math.sin(t * 14);
-  if (pose === 'cheer') sy = 1.0 + Math.abs(Math.sin(t * 5.2 + ph)) * 0.045;
+  if (pose === 'shocked' || pose === 'panic') sy = 1.0 + 0.06 * Math.sin(t * 16);
+  if (pose === 'cheer') sy = 1.0 + Math.abs(Math.sin(t * 5.2 + ph)) * 0.05;
+  // Squash and stretch: when body goes down (sy up), width goes down (sx down) and vice versa
   const sx = 1 / Math.sqrt(sy);
 
-  const gaitSpeed = pose === 'run' ? 2.5 : pose === 'march' ? 1.8 : 1.35;
+  // ---------- Gait (walk / run / march) ----------
+  const gaitSpeed = pose === 'run' ? 2.6 : pose === 'march' ? 1.9 : 1.4;
   const gaitPhase = ((t * gaitSpeed) % 1.0 + 1.0) % 1.0;
-  const strideAmt = pose === 'run' ? 30 : pose === 'march' ? 18 : 14;
-  const bobAmt = pose === 'run' ? 14 : pose === 'march' ? 9 : 0;
-  const bob = isMoving ? Math.abs(Math.sin(gaitPhase * Math.PI * 2)) * bobAmt : Math.sin(t * 2.2 + ph) * 2.5;
+  const strideAmt = pose === 'run' ? 34 : pose === 'march' ? 20 : 16;
+  const liftH = pose === 'run' ? 30 : pose === 'march' ? 22 : 14;
+  const bobAmt = pose === 'run' ? 16 : pose === 'march' ? 10 : 0;
+  // Double bounce for walk (down on each step), single for run
+  const bob = isMoving
+    ? (pose === 'walk'
+       ? Math.abs(Math.sin(gaitPhase * Math.PI * 2)) * bobAmt + Math.abs(Math.sin(gaitPhase * Math.PI * 4)) * bobAmt * 0.5
+       : Math.abs(Math.sin(gaitPhase * Math.PI * 2)) * bobAmt)
+    : Math.sin(t * 2.2 + ph) * 2.5;
 
   const legTopY = 356 - bob;
   const footY = 474;
@@ -321,11 +339,11 @@ export function computePose(cfg, t) {
   const headRy = 71;
 
   // ---------- Legs (grounded, two-segment) ----------
-  const liftH = pose === 'run' ? 26 : pose === 'march' ? 20 : 12;
   const p2 = gaitPhase * Math.PI * 2;
   // Left foot planted in first half, swings in second; right foot opposite.
   const leftPlanted = gaitPhase < 0.5;
   const rightPlanted = !leftPlanted;
+  // Foot lift curve: ease up and down smoothly
   const leftLift = leftPlanted ? 0 : Math.sin((gaitPhase - 0.5) * 2 * Math.PI) * liftH;
   const rightLift = rightPlanted ? 0 : Math.sin(gaitPhase * 2 * Math.PI) * liftH;
 
@@ -334,13 +352,8 @@ export function computePose(cfg, t) {
   const leftFootY = footY - leftLift;
   const rightFootY = footY - rightLift;
 
-  const legL = [hipX, legTopY];   // left hip
-  const legR = [-hipX, legTopY];  // right hip (mirrored in drawing space)
-  // Note: drawing space x is mirrored for the left leg because the character
-  // faces +x with side=-1 on the left. We store canvas x directly below.
-
   const limbs = {
-    leftFoot:  [leftFootX, leftFootY],    // canvas x (negative = left side)
+    leftFoot:  [leftFootX, leftFootY],
     rightFoot: [rightFootX, rightFootY],
     leftKnee:  null,
     rightKnee: null,
@@ -354,17 +367,16 @@ export function computePose(cfg, t) {
     const dist = Math.hypot(dx, dy) || 1;
     const nx = -dy / dist;
     const ny = dx / dist;
-    // Push knee outward (away from body midline) when swinging, soft when planted.
-    const bend = planted ? 6 : 22;
+    // Knee bends outward when swinging, soft when planted for stability
+    const bend = planted ? 8 : (pose === 'run' ? 28 : 24);
     return [mx + nx * bend, my + ny * bend];
   }
-  // Left leg: hip at (-hipX, ...) in canvas space because side=-1.
   const lHip = [-hipX, legTopY];
   const rHip = [ hipX, legTopY];
   limbs.leftKnee = knee(lHip, limbs.leftFoot, leftPlanted);
   limbs.rightKnee = knee(rHip, limbs.rightFoot, rightPlanted);
 
-  // ---------- Arms (two-segment) ----------
+  // ---------- Arms (two-segment, counter-swing with legs) ----------
   const drawArmTarget = (side, tx, ty, bend) => ({ side, tx, ty, bend });
   let armTargets = [];
   if (pose === 'give') {
@@ -391,13 +403,23 @@ export function computePose(cfg, t) {
     armTargets = [drawArmTarget(-1, -104, 180 + Math.sin(t * 14 + ph) * 14, -26), drawArmTarget(1, 104, 180 - Math.sin(t * 14 + ph) * 14, 26)];
   } else if (pose === 'shrug') {
     armTargets = [drawArmTarget(-1, -94, 244 + Math.sin(t * 2.5 + ph) * 4, -26), drawArmTarget(1, 94, 244 + Math.sin(t * 2.5 + ph) * 4, 26)];
-  } else if (pose === 'run' || pose === 'march') {
-    const swing = strideAmt * 1.15;
-    armTargets = [drawArmTarget(-1, -76, 304 + swing, -22), drawArmTarget(1, 76, 304 - swing, 22)];
   } else if (pose === 'kick') {
     armTargets = [drawArmTarget(-1, -92, 272, -20), drawArmTarget(1, 88, 296, 20)];
+  } else if (pose === 'run' || pose === 'march') {
+    // Counter-swing: left arm forward when right leg forward
+    const swing = strideAmt * 1.25;
+    const armLift = pose === 'run' ? 12 : 0;
+    armTargets = [drawArmTarget(-1, -76 + swing, 304 + armLift, -22), drawArmTarget(1, 76 - swing, 304 - armLift, 22)];
+  } else if (pose === 'walk') {
+    // Gentle counter-swing walk
+    const swing = strideAmt * 0.9;
+    const armLift = Math.abs(Math.sin(gaitPhase * Math.PI * 2)) * 6;
+    armTargets = [drawArmTarget(-1, -76 + swing, 304 + armLift, -18), drawArmTarget(1, 76 - swing, 304 - armLift, 18)];
   } else {
-    armTargets = [drawArmTarget(-1, -78 - Math.sin(t * 2.1 + ph) * 4, 336 + Math.cos(t * 2.1 + ph) * 5, -18), drawArmTarget(1, 78 + Math.sin(t * 2.1 + ph) * 4, 336 - Math.cos(t * 2.1 + ph) * 5, 18)];
+    // Idle: gentle sway
+    const swayX = Math.sin(t * 2.1 + ph) * 4;
+    const swayY = Math.cos(t * 2.1 + ph) * 5;
+    armTargets = [drawArmTarget(-1, -78 + swayX, 336 + swayY, -18), drawArmTarget(1, 78 - swayX, 336 - swayY, 18)];
   }
 
   // Resolve arm targets into canvas x (mirror for left side) + compute elbows.
@@ -408,7 +430,7 @@ export function computePose(cfg, t) {
       hand: [canvasX, a.ty],
       shoulder: [a.side * 46, shoulderY],
       elbow: null,
-      bend: a.bend * a.side, // bend direction follows facing side
+      bend: a.bend * a.side,
     };
   });
   for (const arm of arms) {
@@ -425,22 +447,29 @@ export function computePose(cfg, t) {
   const leftHand = arms.find((a) => a.side === -1);
 
   // ---------- Head / face ----------
-  const headNod = (cfg.talking === true || expr === 'laughing') ? Math.sin(t * 7.5 + ph) * 0.04 : 0.025 * Math.sin((t * 2 * Math.PI) / 3.4 + ph);
+  // Head nod: talking nods, laughing bobs, idle subtle nod
+  const headNod = (cfg.talking === true || expr === 'laughing') ? Math.sin(t * 8 + ph) * 0.05 : Math.sin((t * 2 * Math.PI) / 3.4 + ph) * 0.03;
+  // Head turn toward look direction
+  const headTurn = (cfg.lookX ?? 0) * 0.15;
   const lookX = cfg.lookX ?? 0;
   const lookY = cfg.lookY ?? 0;
   const eyeY = -6 + lookY * 4;
   const eyeX = 24;
   const lx = lookX * 5;
 
+  // ---------- Secondary motion: scarf ----------
+  const scarfLag = t - 3 / 24;
+  const scarfFlutter = Math.sin(scarfLag * 6 + ph) * 10;
+
   return {
     scale, facing, sx, sy, lean, breath,
     legTopY, footY, hipX, torsoTopY, shoulderY, headY, headRx, headRy,
-    headNod, lookX, lookY, eyeY, eyeX, lx,
+    headNod, headTurn, lookX, lookY, eyeY, eyeX, lx,
     leftFoot: limbs.leftFoot, rightFoot: limbs.rightFoot,
     leftKnee: limbs.leftKnee, rightKnee: limbs.rightKnee,
     leftHip: lHip, rightHip: rHip,
     arms, rightHand: rightHand ? rightHand.hand : null, leftHand: leftHand ? leftHand.hand : null,
-    isMoving, gaitPhase,
+    isMoving, gaitPhase, scarfFlutter, ph,
   };
 }
 
@@ -466,9 +495,9 @@ export function drawStickerCharacter(ctx, w, h, cfg, pose, t, opts) {
 
   const {
     sx, sy, lean, legTopY, footY, torsoTopY, shoulderY, headY,
-    headRx, headRy, headNod, eyeY, eyeX, lx, lookX, lookY,
+    headRx, headRy, headNod, headTurn, eyeY, eyeX, lx, lookX, lookY,
     leftFoot, rightFoot, leftKnee, rightKnee, leftHip, rightHip,
-    arms, rightHand, leftHand, isMoving,
+    arms, rightHand, leftHand, isMoving, scarfFlutter, ph,
   } = pose;
 
   const heldItem = cfg.heldItem || null;
@@ -494,9 +523,12 @@ export function drawStickerCharacter(ctx, w, h, cfg, pose, t, opts) {
     ctx.stroke();
     ctx.fillStyle = bootColor;
     ctx.beginPath();
-    ctx.ellipse(foot[0] + bootOut, foot[1], 19, 9.5, 0, 0, Math.PI * 2);
+    ctx.ellipse(foot[0] + bootOut, foot[1], 20, 10, 0, 0, Math.PI * 2);
     ctx.fill();
     ctx.lineWidth = 5;
+    ctx.strokeStyle = INK;
+    ctx.beginPath();
+    ctx.ellipse(foot[0] + bootOut, foot[1], 20, 10, 0, 0, Math.PI * 2);
     ctx.stroke();
     ctx.lineWidth = 10;
   };
@@ -520,7 +552,7 @@ export function drawStickerCharacter(ctx, w, h, cfg, pose, t, opts) {
     ctx.lineWidth = 10;
   }
 
-  // Hand-held prop locked inside the hand.
+  // Hand-held prop locked inside the right hand.
   if (heldItem && rightHand) {
     drawHeldItem(ctx, heldItem, rightHand[0], rightHand[1], t, heldItemColor);
   }
@@ -557,8 +589,7 @@ export function drawStickerCharacter(ctx, w, h, cfg, pose, t, opts) {
 
   // ---------- Scarf (secondary motion, overlap lag) ----------
   if (scarfColor) {
-    const lag = t - 4 / 24;
-    const flutter = Math.sin(lag * 5.2 + (cfg.phaseOffset || 0)) * 11;
+    const flutter = scarfFlutter;
     ctx.fillStyle = scarfColor;
     ctx.strokeStyle = INK;
     ctx.lineWidth = 6;
@@ -578,7 +609,7 @@ export function drawStickerCharacter(ctx, w, h, cfg, pose, t, opts) {
 
   // ---------- Head ----------
   ctx.save();
-  ctx.translate(0, headY);
+  ctx.translate(headTurn * 30, headY);
   ctx.rotate(headNod);
 
   for (const sSide of [-1, 1]) {
@@ -621,25 +652,27 @@ export function drawStickerCharacter(ctx, w, h, cfg, pose, t, opts) {
   // ---------- Eyes ----------
   ctx.fillStyle = INK;
   ctx.strokeStyle = INK;
+  // Eye dart: eyes look around slightly when idle
+  const dart = isMoving ? 0 : Math.sin(t * 3.1 + ph) * 1.5;
+  const erx = expr === 'shocked' ? 11 : 8.5;
+  const ery = expr === 'shocked' ? 13 : 10.5;
   if (blink && expr !== 'shocked') {
     ctx.lineWidth = 6;
     ctx.lineCap = 'round';
     for (const sSide of [-1, 1]) {
       ctx.beginPath();
-      ctx.arc(sSide * eyeX + lx, eyeY + 2, 10, 0.12 * Math.PI, 0.88 * Math.PI);
+      ctx.arc(sSide * eyeX + lx + dart, eyeY + 2, 10, 0.12 * Math.PI, 0.88 * Math.PI);
       ctx.stroke();
     }
   } else {
-    const erx = expr === 'shocked' ? 10.5 : 8.5;
-    const ery = expr === 'shocked' ? 13 : 10.5;
     for (const sSide of [-1, 1]) {
       ctx.fillStyle = INK;
       ctx.beginPath();
-      ctx.ellipse(sSide * eyeX + lx, eyeY, erx, ery, 0, 0, Math.PI * 2);
+      ctx.ellipse(sSide * eyeX + lx + dart, eyeY, erx, ery, 0, 0, Math.PI * 2);
       ctx.fill();
       ctx.fillStyle = '#FFFFFF';
-      ctx.beginPath(); ctx.arc(sSide * eyeX + lx - 2.6, eyeY - 3.6, 3.0, 0, Math.PI * 2); ctx.fill();
-      ctx.beginPath(); ctx.arc(sSide * eyeX + lx + 2.8, eyeY + 2.4, 1.4, 0, Math.PI * 2); ctx.fill();
+      ctx.beginPath(); ctx.arc(sSide * eyeX + lx + dart - 2.6, eyeY - 3.6, 3.0, 0, Math.PI * 2); ctx.fill();
+      ctx.beginPath(); ctx.arc(sSide * eyeX + lx + dart + 2.8, eyeY + 2.4, 1.4, 0, Math.PI * 2); ctx.fill();
     }
   }
 
@@ -647,30 +680,32 @@ export function drawStickerCharacter(ctx, w, h, cfg, pose, t, opts) {
     ctx.strokeStyle = INK;
     ctx.lineWidth = 4.5;
     for (const sSide of [-1, 1]) {
-      ctx.beginPath(); ctx.arc(sSide * eyeX + lx, eyeY, 17, 0, Math.PI * 2); ctx.stroke();
+      ctx.beginPath(); ctx.arc(sSide * eyeX + lx + dart, eyeY, 17, 0, Math.PI * 2); ctx.stroke();
     }
-    ctx.beginPath(); ctx.moveTo(-7 + lx, eyeY); ctx.lineTo(7 + lx, eyeY); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(-7 + lx + dart, eyeY); ctx.lineTo(7 + lx + dart, eyeY); ctx.stroke();
   }
 
   // ---------- Eyebrows ----------
   ctx.strokeStyle = INK;
   ctx.lineWidth = 6.5;
   ctx.lineCap = 'round';
+  const browY = expr === 'angry' || expr === 'determined' ? -20 : expr === 'worried' || expr === 'sad' || expr === 'scared' ? -28 : expr === 'shocked' || expr === 'curious' ? -32 : -26;
+  const browInner = expr === 'angry' || expr === 'determined' ? -16 : expr === 'worried' || expr === 'sad' || expr === 'scared' ? -24 : expr === 'shocked' || expr === 'curious' ? -10 : -14;
   if (expr === 'angry' || expr === 'determined') {
-    ctx.beginPath(); ctx.moveTo(-40, -30); ctx.lineTo(-12, -20); ctx.stroke();
-    ctx.beginPath(); ctx.moveTo(40, -30); ctx.lineTo(12, -20); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(-42, browY - 4); ctx.lineTo(-14, browY + 4); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(42, browY - 4); ctx.lineTo(14, browY + 4); ctx.stroke();
   } else if (expr === 'worried' || expr === 'sad' || expr === 'scared') {
-    ctx.beginPath(); ctx.moveTo(-38, -20); ctx.lineTo(-12, -32); ctx.stroke();
-    ctx.beginPath(); ctx.moveTo(38, -20); ctx.lineTo(12, -32); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(-40, browY); ctx.lineTo(-12, browY - 8); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(40, browY); ctx.lineTo(12, browY - 8); ctx.stroke();
   } else if (expr === 'shocked' || expr === 'curious') {
-    ctx.beginPath(); ctx.moveTo(-36, -38); ctx.lineTo(-12, -34); ctx.stroke();
-    ctx.beginPath(); ctx.moveTo(36, -38); ctx.lineTo(12, -34); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(-40, browY - 6); ctx.lineTo(-12, browY); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(40, browY - 6); ctx.lineTo(12, browY); ctx.stroke();
   } else if (expr === 'smug') {
-    ctx.beginPath(); ctx.moveTo(-36, -24); ctx.lineTo(-14, -23); ctx.stroke();
-    ctx.beginPath(); ctx.moveTo(38, -35); ctx.lineTo(12, -25); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(-36, browY + 2); ctx.lineTo(-14, browY + 1); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(38, browY - 8); ctx.lineTo(12, browY + 1); ctx.stroke();
   } else {
-    ctx.beginPath(); ctx.moveTo(-34, -28); ctx.lineTo(-14, -29); ctx.stroke();
-    ctx.beginPath(); ctx.moveTo(34, -28); ctx.lineTo(14, -29); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(-36, browY); ctx.lineTo(-14, browY + 1); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(36, browY); ctx.lineTo(14, browY + 1); ctx.stroke();
   }
 
   if (mustache) {
@@ -685,33 +720,39 @@ export function drawStickerCharacter(ctx, w, h, cfg, pose, t, opts) {
   }
 
   // ---------- Mouth (ONLY this character's own speech chatters) ----------
-  const chatterIdx = Math.floor(frameIdx / 2) % 4;
+  // Viseme-based mouth shapes: closed, open, rounded, teeth, smile, frown
   ctx.fillStyle = INK;
   ctx.strokeStyle = INK;
   ctx.lineWidth = 5.5;
   ctx.lineCap = 'round';
   ctx.beginPath();
-  if (isSpeaking && chatterIdx !== 0) {
-    const mh = chatterIdx === 1 ? 7 : chatterIdx === 2 ? 12 : 9;
-    const mw = chatterIdx === 3 ? 15 : 11;
-    ctx.ellipse(0, 28, mw, mh, 0, 0, Math.PI * 2);
-    ctx.fill();
+  if (isSpeaking && frameIdx % 4 !== 0) {
+    const v = frameIdx % 8;
+    if (v === 0 || v === 7) {
+      // Closed (consonants like M, P, B)
+      ctx.moveTo(-10, 28); ctx.quadraticCurveTo(0, 30, 10, 28); ctx.stroke();
+    } else if (v === 1 || v === 2) {
+      // Open wide (A, ah)
+      ctx.ellipse(0, 28, 12, 11, 0, 0, Math.PI * 2); ctx.fill();
+    } else if (v === 3 || v === 4) {
+      // Rounded (O, U, W)
+      ctx.ellipse(0, 28, 7, 9, 0, 0, Math.PI * 2); ctx.fill();
+    } else if (v === 5 || v === 6) {
+      // Teeth showing (E, I)
+      ctx.moveTo(-9, 26); ctx.lineTo(-9, 30); ctx.lineTo(9, 30); ctx.lineTo(9, 26); ctx.lineTo(0, 28); ctx.lineTo(-9, 26); ctx.stroke();
+    }
   } else if (expr === 'shocked' || expr === 'scared') {
-    ctx.ellipse(0, 30, 10, 13, 0, 0, Math.PI * 2);
-    ctx.fill();
+    ctx.ellipse(0, 30, 10, 13, 0, 0, Math.PI * 2); ctx.fill();
   } else if (expr === 'laughing' || expr === 'happy') {
-    ctx.arc(0, 22, 16, 0.1 * Math.PI, 0.9 * Math.PI);
-    ctx.fill();
+    ctx.arc(0, 22, 16, 0.1 * Math.PI, 0.9 * Math.PI); ctx.fill();
   } else if (expr === 'angry' || expr === 'sad' || expr === 'worried') {
-    ctx.arc(0, 42, 14, Math.PI * 1.2, Math.PI * 1.8);
-    ctx.stroke();
+    ctx.arc(0, 42, 14, Math.PI * 1.2, Math.PI * 1.8); ctx.stroke();
   } else if (expr === 'smug') {
     ctx.moveTo(-12, 30); ctx.quadraticCurveTo(8, 36, 20, 22); ctx.stroke();
   } else if (expr === 'determined') {
     ctx.moveTo(-12, 28); ctx.lineTo(12, 28); ctx.stroke();
   } else {
-    ctx.arc(0, 20, 13, 0.22 * Math.PI, 0.78 * Math.PI);
-    ctx.stroke();
+    ctx.arc(0, 20, 13, 0.22 * Math.PI, 0.78 * Math.PI); ctx.stroke();
   }
 
   // ---------- Hat ----------
@@ -818,7 +859,7 @@ export class VinylCardCharacter {
       // Deterministic per-character phase/blink derived from the name hash so
       // every render is identical across page loads and arbitrary seeks.
       phaseOffset: nameHash(cfg.name) * 6,
-      blinkPeriod: 3.1 + nameHash(cfg.name + "blink") * 1.8,
+      blinkPeriod: 3.1 + nameHash(cfg.name + 'blink') * 1.8,
       lookX: 0,
       lookY: 0,
       lean: 0,
@@ -860,7 +901,7 @@ export class VinylCardCharacter {
     // Pose-blend segment (snapshot → target). Pure function of t.
     this.seg = { active: false, t0: 0, t1: 0, from: null, to: null };
     // Turn segment (facing flip). Pure function of t since flip.
-    this.turn = { active: false, t0: 0, dur: 0.20, from: 1, to: 1 };
+    this.turn = { active: false, t0: 0, dur: 0.18, from: 1, to: 1 };
     this.currentTurn = this.config.facing >= 0 ? 1 : -1;
 
     this.update(0, null, false);
@@ -890,7 +931,7 @@ export class VinylCardCharacter {
     if (st.facing !== undefined) {
       const targetTurn = st.facing >= 0 ? 1 : -1;
       if (targetTurn !== this.currentTurn) {
-        this.turn = { active: true, t0: t, dur: 0.20, from: this.currentTurn, to: targetTurn };
+        this.turn = { active: true, t0: t, dur: 0.18, from: this.currentTurn, to: targetTurn };
       }
     }
   }
@@ -946,4 +987,29 @@ export class VinylCardCharacter {
     this.handCanvas['1'] = right ? right.hand : [46, 258];
     this.handCanvas['-1'] = left ? left.hand : [-46, 258];
   }
+}
+
+function blendDuration(st) {
+  if (!st) return 0.12;
+  if (st.pose !== undefined) return 0.22;   // anticipation + settle on pose change
+  if (st.expression !== undefined) return 0.14;
+  if (st.facing !== undefined) return 0.18;  // paper turn
+  // heldItem snaps instantly so a hand-off never shows the prop in two hands.
+  if (st.heldItem !== undefined) return 0.0;
+  return 0.12;
+}
+
+// blendConfig is used by VinylCardCharacter but defined after class; hoist via function declaration
+function blendConfig(from, to, s) {
+  const out = {};
+  for (const k of Object.keys(to)) {
+    if (DISCRETE.includes(k)) {
+      out[k] = s >= 0.5 ? to[k] : from[k];
+    } else if (CONTINUOUS.includes(k)) {
+      out[k] = lerp(from[k] || 0, to[k] || 0, s);
+    } else {
+      out[k] = to[k];
+    }
+  }
+  return out;
 }

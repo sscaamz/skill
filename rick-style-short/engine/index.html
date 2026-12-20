@@ -2,12 +2,16 @@
 <html lang="en">
 <head>
   <meta charset="utf-8" />
-  <title>rick-style-short (v5) — Story-Driven Animated Scene Engine</title>
+  <title>rick-style-short (v6) — Story-Driven Animated Scene Engine</title>
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; }
     html, body { width: 100%; height: 100%; overflow: hidden; background: #1B1530; }
     #stage { position: relative; overflow: hidden; }
     #stage canvas { display: block; width: 100%; height: 100%; }
+    #crossfade {
+      position: absolute; inset: 0; pointer-events: none; z-index: 5;
+      background: #1B1530; opacity: 0; transition: opacity 0.35s ease;
+    }
   </style>
   <script type="importmap">
     { "imports": { "three": "./node_modules/three/build/three.module.js" } }
@@ -22,7 +26,7 @@
     import * as shapes from './layers/shapes.js';
     import { buildDioramaWorld } from './layers/world.js';
     import { VinylCardCharacter, PropSprite } from './layers/characters.js';
-    import { StorybookCameraRig } from './layers/camera.js';
+    import { StorybookCameraRig, CameraMove, applyCameraMove, cameraShake } from './layers/camera.js';
     import { applyColorGrade, createCaptions } from './layers/color.js';
 
     const params = new URLSearchParams(window.location.search);
@@ -52,13 +56,13 @@
     let activeBuilt = null;
     let activeChars = [];
     let activeRig = null;
+    let activeCamMove = null;
     let capLayer = null;
     const moduleCache = new Map();
-
     // ------------------------------------------------------------------
     // Prop hand-off system: props arc from hand A → hand B along a clean arc.
     // ------------------------------------------------------------------
-    const transits = []; // { sprite, fromChar, toChar, t0, t1, arcHeight, done }
+    const transits = []; // { sprite, fromChar, fromSide, toChar, toSide, t0, t1, arcHeight, color, item }
 
     function startTransit({ item, fromChar, fromSide = 1, toChar, toSide = 1, t0, t1, arcHeight = 1.4, color }) {
       if (t1 <= t0) return;
@@ -129,8 +133,7 @@
 
     /**
      * groundAtY — snap an object's contact point to a world Y so feet / props
-     * never float or sink. contactY is the object's local contact height (e.g. 0.03 for a
-     * character shadow, 0 for a prop sitting on its base).
+     * never float or sink. contactY is the object's local contact height.
      */
     function groundAtY(object, groundY, contactY = 0) {
       if (!object || !object.isObject3D) return;
@@ -138,9 +141,7 @@
     }
 
     /**
-     * snapToGround — alias for groundAtY; keeps feet / props locked to a known
-     * floor height (deck, ground, platform) every frame. Call after any parent
-     * transform so the contact point is exact.
+     * snapToGround — alias for groundAtY.
      */
     function snapToGround(object, groundY, contactY = 0) {
       groundAtY(object, groundY, contactY);
@@ -148,8 +149,7 @@
 
     /**
      * releaseHeldItem / captureHeldItem — hand-off helpers so a prop is never
-     * drawn in two hands at once. During a transit the source releases (heldItem
-     * cleared) and the target captures (heldItem set) at the exact beat times.
+     * drawn in two hands at once.
      */
     function releaseHeldItem(char, t = 0) {
       if (char && char.setState) char.setState({ heldItem: null }, t);
@@ -233,6 +233,7 @@
       activeChars = [];
       activeBuilt = null;
       transits.length = 0;
+      activeCamMove = null;
 
       light.applyLighting(scene, sh.mood || story.mood || 'warm_day', {
         clayMode,
@@ -270,9 +271,20 @@
         activeBuilt = { update(t) { wObj.update(t); } };
       }
 
-      activeRig = new StorybookCameraRig(camera, sh.cameraKeyframes || story.cameraKeyframes || [], {
-        sway: mode === 'still' ? 0 : 0.022,
-      });
+      // Camera setup: prefer CameraMove, fall back to StorybookCameraRig
+      if (sh.cameraMove) {
+        activeCamMove = new CameraMove(sh.cameraMove);
+        // Position camera at start of move
+        const first = activeCamMove.sample(0);
+        camera.position.set(...first.pos);
+        camera.lookAt(first.tgt[0], first.tgt[1], first.tgt[2]);
+        camera.fov = first.fov;
+        camera.updateProjectionMatrix();
+      } else {
+        activeRig = new StorybookCameraRig(camera, sh.cameraKeyframes || story.cameraKeyframes || [], {
+          sway: mode === 'still' ? 0 : 0.022,
+        });
+      }
 
       if (!clayMode) {
         applyColorGrade(stage, { ...(story.colorGrade || {}), ...(sh.colorGrade || {}) });
@@ -295,7 +307,7 @@
       await preloadShotModules(shots);
 
       if (!capLayer && mode !== 'clay') {
-        capLayer = createCaptions(stage, { fontSize: Math.round(54 * (w / 720)), yRatio: 0.70 });
+        capLayer = createCaptions(stage, { fontSize: Math.round(54 * (w / 720)), yRatio: 0.72 });
       }
       activateShot(0);
       window.__renderAtTime(0);
@@ -324,7 +336,14 @@
         isCaptionSpeaking = story.captions.some((c) => t >= c.start && t <= c.end);
       }
 
-      if (activeRig) activeRig.update(localU, t);
+      // Camera update
+      if (activeCamMove) {
+        applyCameraMove(camera, activeCamMove, localU, localT, 0.02);
+      } else if (activeRig) {
+        activeRig.update(localU, localT);
+      }
+
+      // Shot update (buildScene)
       if (activeBuilt && typeof activeBuilt.update === 'function') {
         activeBuilt.update(t, localT, localU, camera, isCaptionSpeaking);
       }

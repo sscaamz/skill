@@ -1,10 +1,10 @@
-// Layer 02: PROCEDURAL STYLIZED 3D SHAPES (v5 Final)
+// Layer 02: PROCEDURAL STYLIZED 3D SHAPES (v6 Final)
 // Fast on CPU-only SwiftShader (2-core AMD EPYC, 8 GB RAM). Every motion is a
 // pure deterministic function of `t` so the renderer can seek to any timestamp.
 //
 // Building blocks:
 // - createLiquidWave      real animated vertex-displaced water/liquid (cel shaded, foam, depth tint)
-// - createBeveledBuilding brick/stone buildings with recessed windows, doors, vents, cornices
+// - createBeveledBuilding brick/stone buildings with recessed windows, doors, cornices
 // - createVehicle          boat / raft / cart with named attachment points for parenting
 // - createFurniture        crate / barrel / bench / table props
 // - createDoor / createVent / createPipes / createLadder  set dressing
@@ -14,6 +14,7 @@
 // - createRivetedTank      smooth domed tank with rings
 // - createStreetLamp       vintage lamp with bloom halo
 // - createFogLayer         horizontal atmosphere layer
+// - createCampfire         animated fire with glow and embers
 import * as THREE from 'three';
 import { createPaintedMaterial, createGouacheTexture, addIndigoOutline, getToonGradientMap, INK_COLOR } from './paint.js';
 import { createBloomHalo, createSoftParticles } from './light.js';
@@ -41,13 +42,13 @@ const WATER_VS = `
 
     // Layered Gerstner-style waves (spatial + temporal, all in uTime).
     // No fragment derivatives — SwiftShader / CPU WebGL safe.
-    float k1 = 1.5,  w1 = 1.00, a1 = 0.20, q1 = 0.55;
-    float k2 = 2.2,  w2 = 1.60, a2 = 0.13, q2 = 0.50;
-    float k3 = 3.1,  w3 = 2.20, a3 = 0.08, q3 = 0.45;
+    float k1 = 1.4,  w1 = 1.10, a1 = 0.22, q1 = 0.55;
+    float k2 = 2.1,  w2 = 1.70, a2 = 0.14, q2 = 0.50;
+    float k3 = 3.0,  w3 = 2.40, a3 = 0.09, q3 = 0.45;
 
-    vec2 d1 = normalize(vec2( 1.0,  0.5));
-    vec2 d2 = normalize(vec2(-0.7,  1.0));
-    vec2 d3 = normalize(vec2( 0.9, -0.8));
+    vec2 d1 = normalize(vec2( 1.0,  0.4));
+    vec2 d2 = normalize(vec2(-0.6,  1.0));
+    vec2 d3 = normalize(vec2( 0.8, -0.9));
 
     float f1 = dot(d1, p) * k1 - uTime * w1;
     float f2 = dot(d2, p) * k2 - uTime * w2;
@@ -57,22 +58,18 @@ const WATER_VS = `
     w.z += (a1 / k1) * sin(f1) * q1 * d1.y + (a2 / k2) * sin(f2) * q2 * d2.y + (a3 / k3) * sin(f3) * q3 * d3.y;
     w.y += a1 * cos(f1) + a2 * cos(f2) + a3 * cos(f3);
 
-    // Analytic surface normal (cross of the two partial tangents) so the
-    // fragment shader can shade without dFdx/dfdy derivatives.
+    // Analytic surface normal (cross of the two partial tangents)
     float c1 = cos(f1), c2 = cos(f2), c3 = cos(f3);
     float s1 = sin(f1), s2 = sin(f2), s3 = sin(f3);
 
-    // dP/dx = (dx/dx, dy/dx, dz/dx)
     float tx = 1.0 + a1 * q1 * d1.x * d1.x * c1 + a2 * q2 * d2.x * d2.x * c2 + a3 * q3 * d3.x * d3.x * c3;
     float ty = -(a1 * k1 * d1.x * s1 + a2 * k2 * d2.x * s2 + a3 * k3 * d3.x * s3);
     float tz = a1 * q1 * d1.x * d1.y * c1 + a2 * q2 * d2.x * d2.y * c2 + a3 * q3 * d3.x * d3.y * c3;
 
-    // dP/dz = (dx/dz, dy/dz, dz/dz)
     float bx = a1 * q1 * d1.x * d1.y * c1 + a2 * q2 * d2.x * d2.y * c2 + a3 * q3 * d3.x * d3.y * c3;
     float by = -(a1 * k1 * d1.y * s1 + a2 * k2 * d2.y * s2 + a3 * k3 * d3.y * s3);
     float bz = 1.0 + a1 * q1 * d1.y * d1.y * c1 + a2 * q2 * d2.y * d2.y * c2 + a3 * q3 * d3.y * d3.y * c3;
 
-    // normal = normalize(cross(dP/dx, dP/dz))
     vec3 n = normalize(cross(vec3(tx, ty, tz), vec3(bx, by, bz)));
 
     vec4 world = modelMatrix * vec4(w, 1.0);
@@ -96,13 +93,13 @@ const WATER_FS = `
     float shade = clamp(dot(normalize(uLightDir), vNormal), -0.2, 1.0);
     // 4-band cel ramp with a lifted shadow floor (no double-darkening).
     float band = floor(shade * 4.0 + 0.5) / 4.0;
-    band = clamp(band, 0.12, 1.0);
+    band = clamp(band, 0.15, 1.0);
     float depth = smoothstep(0.0, 0.7, vWaveHeight * 2.5);
     vec3 col = mix(uDeepColor, uShallowColor, depth);
-    col = col * mix(0.45, 1.0, band);
+    col = col * mix(0.50, 1.0, band);
     // Foam crests at the high points of the wave (no derivative slope needed).
-    float foam = smoothstep(0.55, 0.95, vWaveHeight * 2.0);
-    col = mix(col, uFoamColor, foam * 0.95);
+    float foam = smoothstep(0.60, 0.98, vWaveHeight * 2.2);
+    col = mix(col, uFoamColor, foam * 0.92);
     gl_FragColor = vec4(col, 1.0);
   }
 `;
@@ -139,20 +136,20 @@ export function createLiquidWave(opts = {}) {
       });
 
   const mesh = new THREE.Mesh(geo, mat);
-  mesh.position.y = height * 0.15;
+  mesh.position.y = height * 0.12;
   mesh.castShadow = true;
   mesh.receiveShadow = true;
   group.add(mesh);
 
   // Foam stripe along the dominant wave crest (a thin sinuous ribbon on top)
-  const foamGeo = new THREE.PlaneGeometry(width * 0.9, 0.14, 40, 2);
+  const foamGeo = new THREE.PlaneGeometry(width * 0.85, 0.12, 40, 2);
   foamGeo.rotateX(-Math.PI / 2);
   foamGeo.center();
   const foamMat = clayMode
     ? createPaintedMaterial('#e8e4da', { clayMode: true })
     : new THREE.MeshToonMaterial({ color: foamColor, gradientMap: getToonGradientMap() });
   const foam = new THREE.Mesh(foamGeo, foamMat);
-  foam.position.y = height * 0.15 + 0.06;
+  foam.position.y = height * 0.12 + 0.05;
   foam.renderOrder = 2;
   group.add(foam);
 
@@ -163,8 +160,8 @@ export function createLiquidWave(opts = {}) {
     update(t) {
       if (mat.uniforms) mat.uniforms.uTime.value = t;
       // Slow foam drift along the wave
-      foam.position.z = Math.sin(t * 0.7) * 0.8;
-      foam.rotation.z = Math.sin(t * 0.5) * 0.05;
+      foam.position.z = Math.sin(t * 0.7) * 0.9;
+      foam.rotation.z = Math.sin(t * 0.5) * 0.04;
     },
   };
 }
@@ -191,23 +188,32 @@ export function createBeveledBuilding(opts = {}) {
   paint.addIndigoOutline(body, 0.02, clayMode);
   g.add(body);
 
+  // Cornice with overhang
   const cornice = new THREE.Mesh(
-    new THREE.BoxGeometry(width + 0.4, 0.38, depth + 0.4),
+    new THREE.BoxGeometry(width + 0.5, 0.4, depth + 0.5),
     paint.createPaintedMaterial(trimColor, { clayMode })
   );
-  cornice.position.y = height + 0.16;
+  cornice.position.y = height + 0.18;
   cornice.castShadow = true;
   paint.addIndigoOutline(cornice, 0.02, clayMode);
   g.add(cornice);
 
+  // Roof
   const roof = new THREE.Mesh(
-    new THREE.BoxGeometry(width + 0.6, 0.5, depth + 0.6),
+    new THREE.BoxGeometry(width + 0.7, 0.55, depth + 0.7),
     paint.createPaintedMaterial(roofColor, { clayMode })
   );
-  roof.position.y = height + 0.55;
+  roof.position.y = height + 0.6;
   roof.castShadow = true;
   paint.addIndigoOutline(roof, 0.02, clayMode);
   g.add(roof);
+
+  // Chimney
+  const chimney = new THREE.Mesh(new THREE.BoxGeometry(0.4, 1.0, 0.4), paint.createPaintedMaterial(trimColor, { clayMode }));
+  chimney.position.set(width * 0.25, height + 1.3, depth * 0.15);
+  chimney.castShadow = true;
+  paint.addIndigoOutline(chimney, 0.02, clayMode);
+  g.add(chimney);
 
   const frameMat = paint.createPaintedMaterial('#3B314F', { clayMode });
   const glassMat = clayMode ? paint.createPaintedMaterial('#d6d4e0', { clayMode: true }) : new THREE.MeshBasicMaterial({ color: windowColor });
@@ -216,27 +222,27 @@ export function createBeveledBuilding(opts = {}) {
   for (let r = 0; r < rows; r++) {
     for (let c = 0; c < cols; c++) {
       const wx = ((c + 0.5) / cols - 0.5) * (width * 0.78);
-      const wy = 1.6 + r * ((height - 2.4) / Math.max(1, rows));
+      const wy = 1.8 + r * ((height - 2.6) / Math.max(1, rows));
       const wz = depth * 0.5 + 0.025;
-      const frame = new THREE.Mesh(new THREE.BoxGeometry(0.72, 0.98, 0.1), frameMat);
+      const frame = new THREE.Mesh(new THREE.BoxGeometry(0.72, 1.0, 0.1), frameMat);
       frame.position.set(wx, wy, wz);
       g.add(frame);
-      const pane = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.8, 0.11), glassMat);
+      const pane = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.84, 0.11), glassMat);
       pane.position.set(wx, wy, wz + 0.015);
       g.add(pane);
       const sill = new THREE.Mesh(new THREE.BoxGeometry(0.84, 0.12, 0.2), sillMat);
-      sill.position.set(wx, wy - 0.5, wz + 0.06);
+      sill.position.set(wx, wy - 0.55, wz + 0.06);
       g.add(sill);
     }
   }
 
   // Front door (architectural depth, not a flat decal)
-  const door = new THREE.Mesh(new THREE.BoxGeometry(0.95, 1.85, 0.14), paint.createPaintedMaterial(doorColor, { clayMode }));
+  const door = new THREE.Mesh(new THREE.BoxGeometry(0.95, 1.9, 0.14), paint.createPaintedMaterial(doorColor, { clayMode }));
   door.position.set(0, 0.95, depth * 0.5 + 0.08);
   door.castShadow = true;
   paint.addIndigoOutline(door, 0.025, clayMode);
   g.add(door);
-  const doorTrim = new THREE.Mesh(new THREE.BoxGeometry(1.05, 2.0, 0.16), paint.createPaintedMaterial(trimColor, { clayMode }));
+  const doorTrim = new THREE.Mesh(new THREE.BoxGeometry(1.05, 2.05, 0.16), paint.createPaintedMaterial(trimColor, { clayMode }));
   doorTrim.position.set(0, 0.95, depth * 0.5 + 0.11);
   g.add(doorTrim);
 
@@ -278,15 +284,22 @@ export function createVehicle(opts = {}) {
   } else if (kind === 'cart') {
     body = new THREE.Mesh(new THREE.BoxGeometry(length * s, height * 0.6 * s, width * s), mat(color));
     body.position.y = height * 0.55 * s;
-    // Wheels
+    // Wheels with spokes
     const wheelMat = paint.createPaintedMaterial('#3A3028', { clayMode });
     for (const zx of [-width * 0.42 * s, width * 0.42 * s]) {
-      const wh = new THREE.Mesh(new THREE.CylinderGeometry(height * 0.34 * s, height * 0.34 * s, 0.42 * s, 10), wheelMat);
+      const wh = new THREE.Mesh(new THREE.CylinderGeometry(height * 0.34 * s, height * 0.34 * s, 0.42 * s, 12), wheelMat);
       wh.rotation.z = Math.PI / 2;
       wh.position.set(length * 0.32 * s, height * 0.34 * s, zx);
       wh.castShadow = true;
       paint.addIndigoOutline(wh, 0.03, clayMode);
       g.add(wh);
+      // Spokes
+      for (let sp = 0; sp < 6; sp++) {
+        const spoke = new THREE.Mesh(new THREE.BoxGeometry(0.02 * s, height * 0.32 * s, 0.02 * s), wheelMat);
+        spoke.position.set(length * 0.32 * s, height * 0.34 * s, zx);
+        spoke.rotation.z = (sp / 6) * Math.PI * 2;
+        g.add(spoke);
+      }
     }
   } else {
     body = new THREE.Mesh(new THREE.BoxGeometry(length * s, height * s, width * s), mat(color));
@@ -317,7 +330,6 @@ export function createVehicle(opts = {}) {
   }
 
   // Named attachment points (local space) for parenting characters / props.
-  // These are stable so attachToParent() can lock feet/hands to the vehicle.
   const halfW = width * s * 0.45;
   const deckY = height * s + 0.02;
   g.attachmentPoints = {
@@ -339,11 +351,13 @@ export function createVehicle(opts = {}) {
     mast,
     sail,
     update(t) {
-      const float = Math.sin(t * 1.1 + g.userData.vehicle.floatPhase) * 0.16;
-      const pitch = Math.sin(t * 0.9 + g.userData.vehicle.floatPhase) * 0.03;
+      const float = Math.sin(t * 1.1 + g.userData.vehicle.floatPhase) * 0.18;
+      const pitch = Math.sin(t * 0.9 + g.userData.vehicle.floatPhase) * 0.035;
+      const roll = Math.cos(t * 0.7 + g.userData.vehicle.floatPhase) * 0.02;
       g.position.y = float;
       g.rotation.x = pitch;
-      if (sail) sail.rotation.z = Math.sin(t * 0.6 + g.userData.vehicle.floatPhase) * 0.08;
+      g.rotation.z = roll;
+      if (sail) sail.rotation.z = Math.sin(t * 0.6 + g.userData.vehicle.floatPhase) * 0.1;
     },
   };
 }
@@ -365,24 +379,40 @@ export function createFurniture(opts = {}) {
     body.castShadow = true;
     paint.addIndigoOutline(body, 0.03, clayMode);
     g.add(body);
-    // Slats
+    // Slats on each face
     for (const yy of [0.35 * s, 0.65 * s]) {
       const slat = new THREE.Mesh(new THREE.BoxGeometry(1.02 * s, 0.06 * s, 1.02 * s), mat(accent));
       slat.position.set(0, yy, 0.51 * s);
       g.add(slat);
     }
+    // Corner reinforcements
+    for (const cx of [-0.48, 0.48]) {
+      for (const cz of [-0.48, 0.48]) {
+        const post = new THREE.Mesh(new THREE.BoxGeometry(0.06 * s, 1.0 * s, 0.06 * s), mat(accent));
+        post.position.set(cx, 0.5 * s, cz);
+        g.add(post);
+      }
+    }
   } else if (kind === 'barrel') {
-    const body = new THREE.Mesh(new THREE.CylinderGeometry(0.5 * s, 0.42 * s, 0.85 * s, 12), mat(color));
+    const body = new THREE.Mesh(new THREE.CylinderGeometry(0.5 * s, 0.42 * s, 0.85 * s, 16), mat(color));
     body.position.y = 0.425 * s;
     body.castShadow = true;
     paint.addIndigoOutline(body, 0.03, clayMode);
     g.add(body);
     for (const ry of [0.28 * s, 0.57 * s]) {
-      const ring = new THREE.Mesh(new THREE.TorusGeometry(0.52 * s, 0.04 * s, 6, 24), mat(accent));
+      const ring = new THREE.Mesh(new THREE.TorusGeometry(0.52 * s, 0.04 * s, 8, 32), mat(accent));
       ring.rotation.x = Math.PI / 2;
       ring.position.y = ry;
       g.add(ring);
     }
+    // End caps
+    const capMat = paint.createPaintedMaterial(accent, { clayMode });
+    const endCap = new THREE.Mesh(new THREE.CylinderGeometry(0.51 * s, 0.51 * s, 0.04 * s, 16), capMat);
+    endCap.position.set(0, 0, 0.43 * s);
+    g.add(endCap);
+    const endCap2 = endCap.clone();
+    endCap2.position.set(0, 0.85 * s, 0.43 * s);
+    g.add(endCap2);
   } else if (kind === 'bench') {
     const seat = new THREE.Mesh(new THREE.BoxGeometry(1.6 * s, 0.12 * s, 0.5 * s), mat(color));
     seat.position.y = 0.45 * s;
@@ -396,6 +426,11 @@ export function createFurniture(opts = {}) {
       paint.addIndigoOutline(leg, 0.03, clayMode);
       g.add(leg);
     }
+    const back = new THREE.Mesh(new THREE.BoxGeometry(1.6 * s, 0.6 * s, 0.08 * s), mat(color));
+    back.position.set(0, 0.75 * s, -0.21 * s);
+    back.castShadow = true;
+    paint.addIndigoOutline(back, 0.03, clayMode);
+    g.add(back);
   } else {
     const top = new THREE.Mesh(new THREE.BoxGeometry(1.2 * s, 0.1 * s, 0.7 * s), mat(color));
     top.position.y = 0.72 * s;
@@ -414,6 +449,69 @@ export function createFurniture(opts = {}) {
   }
   g.position.set(x, y, z);
   return g;
+}
+
+/* ------------------------------------------------------------------ */
+/* createCampfire — animated fire with glow and embers                */
+/* ------------------------------------------------------------------ */
+export function createCampfire(opts = {}) {
+  const { x = 0, y = 0, z = 0, color = '#FFC430', glowColor = '#FF8C00', clayMode = false, paint } = opts;
+  const g = new THREE.Group();
+  g.position.set(x, y, z);
+
+  // Logs at base
+  const logMat = paint.createPaintedMaterial('#4A3428', { clayMode });
+  for (let i = 0; i < 3; i++) {
+    const log = new THREE.Mesh(new THREE.CylinderGeometry(0.15, 0.12, 0.5, 8), logMat);
+    log.position.set((i - 1) * 0.25, 0.25, 0);
+    log.rotation.z = (i * 0.3) % Math.PI;
+    log.castShadow = true;
+    paint.addIndigoOutline(log, 0.03, clayMode);
+    g.add(log);
+  }
+
+  // Fire glow sprite
+  let fire = null;
+  if (!clayMode) {
+    fire = createBloomHalo(color, 1.4, 0.85);
+    fire.position.y = 0.8;
+    g.add(fire);
+    g.userData.fire = fire;
+  }
+
+  // Embers rising — store base positions, compute fresh each frame (deterministic)
+  const emberBase = new Float32Array(20 * 3);
+  const emberRand = makeRand(4242);
+  for (let i = 0; i < 20; i++) {
+    emberBase[i * 3] = (emberRand() - 0.5) * 0.6;
+    emberBase[i * 3 + 1] = emberRand() * 1.2;
+    emberBase[i * 3 + 2] = (emberRand() - 0.5) * 0.6;
+  }
+  const embers = createSoftParticles(emberBase, { color: '#FFE066', size: 0.14, opacity: 0.9 });
+  g.add(embers);
+  g.userData.embers = embers;
+  g.userData.emberBase = emberBase;
+
+  return {
+    group: g,
+    update(t) {
+      if (g.userData.fire) {
+        g.userData.fire.position.y = 0.8 + Math.sin(t * 8) * 0.15;
+        g.userData.fire.scale.setScalar(1 + Math.sin(t * 5) * 0.15);
+      }
+      if (g.userData.emberBase) {
+        // Animate embers rising — compute fresh positions each frame (deterministic in t)
+        const positions = g.userData.embers.geometry.attributes.position.array;
+        const base = g.userData.emberBase;
+        for (let i = 0; i < 20; i++) {
+          positions[i * 3] = base[i * 3] + Math.sin(t * 2 + i) * 0.08;
+          positions[i * 3 + 1] = (base[i * 3 + 1] + t * 0.5) % 1.6;
+          positions[i * 3 + 2] = base[i * 3 + 2] + Math.cos(t * 1.7 + i) * 0.06;
+        }
+        g.userData.embers.geometry.attributes.position.needsUpdate = true;
+      }
+    },
+  };
 }
 
 /* ------------------------------------------------------------------ */
@@ -535,33 +633,33 @@ export function createFlashlight(opts = {}) {
 /* createCloudBank — soft overlapping clouds                          */
 /* ------------------------------------------------------------------ */
 export function createCloudBank(opts = {}) {
-  const { color = '#FFF5E8', count = 6, y = 9, z = -20, clayMode = false, paint } = opts;
+  const { color = '#FFF5E8', count = 7, y = 9, z = -20, clayMode = false, paint } = opts;
   const group = new THREE.Group();
   const mat = paint.createPaintedMaterial(color, { clayMode });
   const clouds = [];
   for (let i = 0; i < count; i++) {
     const cg = new THREE.Group();
     const puffs = [];
-    const n = 3 + (i % 3);
+    const n = 3 + (i % 4);
     for (let j = 0; j < n; j++) {
-      const r = 0.9 + (j % 2) * 0.5;
-      const p = new THREE.Mesh(new THREE.SphereGeometry(r, 12, 10), mat);
-      p.position.set((j - n / 2) * 1.1, (j % 2) * 0.4, 0);
+      const r = 0.8 + (j % 3) * 0.45;
+      const p = new THREE.Mesh(new THREE.SphereGeometry(r, 14, 10), mat);
+      p.position.set((j - n / 2) * 1.2, (j % 2) * 0.45, 0);
       p.castShadow = true;
       paint.addIndigoOutline(p, 0.015, clayMode);
       cg.add(p);
       puffs.push({ mesh: p, baseX: p.position.x, baseY: p.position.y });
     }
-    const bx = (i - count * 0.5) * 7.5;
-    cg.position.set(bx, y + (i % 3) * 1.2, z - (i % 4) * 3);
+    const bx = (i - count * 0.5) * 8.5;
+    cg.position.set(bx, y + (i % 3) * 1.4, z - (i % 5) * 4);
     group.add(cg);
-    clouds.push({ mesh: cg, baseX: bx, speed: 0.06 + (i % 3) * 0.04 });
+    clouds.push({ mesh: cg, baseX: bx, speed: 0.05 + (i % 3) * 0.03 });
   }
   return {
     group,
     update(t) {
       clouds.forEach((c) => {
-        c.mesh.position.x = c.baseX + Math.sin(t * 0.06 + c.speed * 4) * 2.2;
+        c.mesh.position.x = c.baseX + Math.sin(t * 0.05 + c.speed * 4) * 2.5;
       });
     },
   };
@@ -571,15 +669,15 @@ export function createCloudBank(opts = {}) {
 /* createSmokePlume — rising expanding smoke / steam / dust           */
 /* ------------------------------------------------------------------ */
 export function createSmokePlume(opts = {}) {
-  const { x = 0, y = 0.5, z = 0, color = '#D9D2C5', count = 7, scale = 1.0, clayMode = false, paint } = opts;
+  const { x = 0, y = 0.5, z = 0, color = '#D9D2C5', count = 8, scale = 1.0, clayMode = false, paint } = opts;
   const group = new THREE.Group();
   group.position.set(x, y, z);
   const puffs = [];
   const mat = clayMode
     ? paint.createPaintedMaterial('#cfcedb', { clayMode: true })
-    : new THREE.MeshToonMaterial({ color, transparent: true, opacity: 0.68 });
+    : new THREE.MeshToonMaterial({ color, transparent: true, opacity: 0.72 });
   for (let i = 0; i < count; i++) {
-    const p = new THREE.Mesh(new THREE.SphereGeometry(0.45 * scale, 12, 10), mat);
+    const p = new THREE.Mesh(new THREE.SphereGeometry(0.45 * scale, 14, 10), mat);
     group.add(p);
     puffs.push({ mesh: p, offset: i / count });
   }
@@ -587,9 +685,10 @@ export function createSmokePlume(opts = {}) {
     group,
     update(t) {
       puffs.forEach((p) => {
-        const u = (t * 0.35 + p.offset) % 1.0;
-        p.mesh.position.set(Math.sin(t * 1.4 + p.offset * 6) * 0.35, u * 3.8 * scale, Math.cos(t * 1.1 + p.offset * 5) * 0.2);
-        p.mesh.scale.setScalar(0.55 + u * 1.35);
+        const u = (t * 0.32 + p.offset) % 1.0;
+        p.mesh.position.set(Math.sin(t * 1.3 + p.offset * 6) * 0.3, u * 4.0 * scale, Math.cos(t * 1.0 + p.offset * 5) * 0.15);
+        p.mesh.scale.setScalar(0.5 + u * 1.5);
+        p.mesh.material.opacity = clayMode ? 1 : 0.72 * (1 - u * 0.6);
       });
     },
   };
@@ -607,13 +706,13 @@ export function createRivetedTank(opts = {}) {
   body.receiveShadow = true;
   paint.addIndigoOutline(body, 0.015, clayMode);
   g.add(body);
-  const dome = new THREE.Mesh(new THREE.SphereGeometry(radius, 20, 10, 0, Math.PI * 2, 0, Math.PI / 2), paint.createPaintedMaterial(ringColor, { clayMode }));
+  const dome = new THREE.Mesh(new THREE.SphereGeometry(radius, 24, 12, 0, Math.PI * 2, 0, Math.PI / 2), paint.createPaintedMaterial(ringColor, { clayMode }));
   dome.position.y = height;
-  dome.scale.y = 0.24;
+  dome.scale.y = 0.26;
   g.add(dome);
-  for (let i = 1; i <= 4; i++) {
-    const ry = (i / 5) * height;
-    const ring = new THREE.Mesh(new THREE.TorusGeometry(radius + 0.04, 0.075, 6, 28), paint.createPaintedMaterial(ringColor, { clayMode }));
+  for (let i = 1; i <= 5; i++) {
+    const ry = (i / 6) * height;
+    const ring = new THREE.Mesh(new THREE.TorusGeometry(radius + 0.04, 0.08, 8, 32), paint.createPaintedMaterial(ringColor, { clayMode }));
     ring.rotation.x = Math.PI / 2;
     ring.position.y = ry;
     g.add(ring);
@@ -641,12 +740,12 @@ export function createStreetLamp(opts = {}) {
   );
   bulb.position.y = height + 0.16;
   g.add(bulb);
-  const cap = new THREE.Mesh(new THREE.ConeGeometry(0.26, 0.18, 4), iron);
+  const cap = new THREE.Mesh(new THREE.ConeGeometry(0.26, 0.18, 6), iron);
   cap.position.y = height + 0.4;
   cap.rotation.y = Math.PI / 4;
   g.add(cap);
   if (!clayMode && light) {
-    const halo = light.createBloomHalo(glowColor, 1.85, 0.40);
+    const halo = light.createBloomHalo(glowColor, 2.2, 0.55);
     halo.position.set(0, height + 0.16, 0);
     g.add(halo);
   }
@@ -671,7 +770,7 @@ export function createFogLayer(opts = {}) {
     group: g,
     mesh: plane,
     update(t) {
-      plane.material.opacity = opacity + Math.sin(t * 1.3) * 0.06;
+      plane.material.opacity = opacity + Math.sin(t * 1.2) * 0.05;
     },
   };
 }

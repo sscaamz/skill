@@ -1,5 +1,6 @@
 // Shot 06 — Golden payoff: mirror-still sea, triumphant close.
-// Demonstrates: golden hour liquid wave, secondary-motion poses (cheer/wave).
+// Demonstrates: golden hour liquid wave, secondary-motion poses (cheer/wave),
+// warm lighting, per-character expressions.
 export function buildScene({ THREE, scene, paint, light, shapes, makeCharacter, groundAtY, shot, clayMode }) {
   const mat = (c) => paint.createPaintedMaterial(c, { clayMode });
 

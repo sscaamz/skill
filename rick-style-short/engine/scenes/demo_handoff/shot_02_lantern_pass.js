@@ -1,5 +1,6 @@
 // Shot 02 — The lantern passes hand to hand through the spray.
-// Demonstrates: hand-off prop arc (hand A → hand B), per-character lip-sync states.
+// Demonstrates: hand-off prop arc (hand A → hand B), per-character lip-sync states,
+// zero duplicate floating props.
 export function buildScene({ THREE, scene, paint, light, shapes, makeCharacter, attachToParent, startTransit, releaseHeldItem, captureHeldItem, shot, clayMode }) {
   const mat = (c) => paint.createPaintedMaterial(c, { clayMode });
 
@@ -19,17 +20,6 @@ export function buildScene({ THREE, scene, paint, light, shapes, makeCharacter, 
 
   const fog = shapes.createFogLayer({ y: 0.6, color: '#1F2B40', opacity: 0.5, width: 100, clayMode, paint });
   scene.add(fog.group);
-
-  // Driving rain — soft circular particles, seeded so rebuilds are deterministic.
-  const rainPos = new Float32Array(100 * 3);
-  const rnd = shapes.makeRand(512);
-  for (let i = 0; i < 100; i++) {
-    rainPos[i * 3] = (rnd() - 0.5) * 22;
-    rainPos[i * 3 + 1] = 1.0 + rnd() * 11;
-    rainPos[i * 3 + 2] = 2 - rnd() * 18;
-  }
-  const rain = light.createSoftParticles(rainPos, { color: '#9FB3C8', size: 0.18, opacity: 0.55 });
-  scene.add(rain);
 
   const captain = makeCharacter({ name: 'captain', outfit: 'sailor', pos: [0, 0, -0.4], pose: 'give', expression: 'determined', heldItem: 'lantern', scale: 0.95 }, 0);
   const mate = makeCharacter({ name: 'mate', outfit: 'civilian', pos: [1.7, 0, -0.9], pose: 'receive', expression: 'worried', scale: 0.9 }, 1);

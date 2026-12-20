@@ -1,5 +1,6 @@
 // Shot 05 — Back at the tower: the lens is cracked, no light, just rocks.
-// Demonstrates: architectural building with depth, pointing/reaction body language.
+// Demonstrates: architectural building with depth, pointing/reaction body language,
+// storm particles / embers in the air.
 export function buildScene({ THREE, scene, paint, light, shapes, makeCharacter, groundAtY, shot, clayMode }) {
   const mat = (c) => paint.createPaintedMaterial(c, { clayMode });
 
@@ -11,7 +12,7 @@ export function buildScene({ THREE, scene, paint, light, shapes, makeCharacter, 
   wave.group.position.y = -0.4;
   scene.add(wave.group);
 
-  // Lighthouse tower — real architectural depth, recessed windows, door, cornice
+  // Lighthouse tower — real architectural depth, recessed windows, door, cornice, chimney
   const tower = shapes.createBeveledBuilding({ width: 3.6, height: 6.6, depth: 3.0, wallColor: '#9A7A5E', trimColor: '#E8DCC8', windowColor: '#FFE4A0', cols: 1, rows: 3, clayMode, paint });
   tower.position.set(-1.0, 0, -1.6);
   tower.rotation.y = 0.35;

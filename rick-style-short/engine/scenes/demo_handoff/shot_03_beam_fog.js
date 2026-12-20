@@ -1,5 +1,6 @@
 // Shot 03 — The lantern beam punches through fog toward the coast.
-// Demonstrates: attachLightBeam locked to a hand-held lantern's world position.
+// Demonstrates: attachLightBeam locked to a hand-held lantern's world position,
+// campfire with embers, practical light, thick fog.
 export function buildScene({ THREE, scene, paint, light, shapes, makeCharacter, groundAtY, attachLightBeam, shot, clayMode }) {
   const mat = (c) => paint.createPaintedMaterial(c, { clayMode });
 
@@ -15,6 +16,10 @@ export function buildScene({ THREE, scene, paint, light, shapes, makeCharacter, 
   const fog = shapes.createFogLayer({ y: 0.55, color: '#2A2040', opacity: 0.62, width: 110, clayMode, paint });
   scene.add(fog.group);
 
+  // Campfire on the deck — animated fire with embers
+  const fire = shapes.createCampfire({ x: -1.0, y: 0, z: -1.0, color: '#FFC430', glowColor: '#FF8C00', clayMode, paint });
+  scene.add(fire.group);
+
   const captain = makeCharacter({ name: 'captain', outfit: 'sailor', pos: [-1.4, 0, -0.6], pose: 'idle', expression: 'relieved', scale: 0.95 }, 0);
   const mate = makeCharacter({ name: 'mate', outfit: 'civilian', pos: [1.4, 0, -0.6], pose: 'hold', expression: 'determined', heldItem: 'lantern', scale: 0.9 }, 1);
 
@@ -27,6 +32,7 @@ export function buildScene({ THREE, scene, paint, light, shapes, makeCharacter, 
     update(t, localT, localU) {
       wave.update(t);
       fog.update(t);
+      fire.update(t);
       groundAtY(captain.group, 0, 0.03);
       groundAtY(mate.group, 0, 0.03);
       // Beam follows the lantern in the mate's hand (deterministic in t via handWorldPos)

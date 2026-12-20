@@ -1,5 +1,6 @@
 // Shot 04 — The storm breaks; calm water at amber sunset.
-// Demonstrates: calm vertex-displaced water, grounded characters on static ground, reactive body language.
+// Demonstrates: calm vertex-displaced water, grounded characters on static ground,
+// reactive body language, talk pose with gesturing arms.
 export function buildScene({ THREE, scene, paint, light, shapes, makeCharacter, groundAtY, shot, clayMode }) {
   const mat = (c) => paint.createPaintedMaterial(c, { clayMode });
 
