@@ -88,8 +88,26 @@ async function main() {
     ],
   });
 
+  // Collect browser console/page errors so a broken frame fails the render loudly
+  // instead of being silently encoded into the MP4.
+  const pageErrors = [];
+
   try {
     const page = await browser.newPage({ viewport: { width: opts.width, height: opts.height } });
+    page.on('console', (msg) => {
+      const type = msg.type();
+      const text = msg.text();
+      if (type === 'error') {
+        pageErrors.push(`CONSOLE ERROR: ${text}`);
+        console.error(`[browser console error] ${text}`);
+      } else if (type === 'warning') {
+        console.warn(`[browser console warning] ${text}`);
+      }
+    });
+    page.on('pageerror', (err) => {
+      pageErrors.push(`PAGE ERROR: ${err.message}`);
+      console.error(`[page error] ${err.message}`);
+    });
     await page.goto(`http://127.0.0.1:${port}/index.html?mode=${opts.mode}&w=${opts.width}&h=${opts.height}`, { waitUntil: 'domcontentloaded' });
     await page.waitForFunction(() => window.__READY__ === true, { timeout: 30000 });
     await page.evaluate((data) => window.__loadStory(data), storyData);
@@ -103,6 +121,10 @@ async function main() {
       }
     }
     console.log(`Rendered ${pending.length} frames (total ${timestamps.length}) in ${opts.outDir}`);
+
+    if (pageErrors.length > 0) {
+      throw new Error(`Render failed with ${pageErrors.length} browser/page error(s):\n${pageErrors.join('\n')}`);
+    }
   } finally {
     await browser.close();
     server.close();

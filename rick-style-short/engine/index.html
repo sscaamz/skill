@@ -137,6 +137,27 @@
       object.position.y = groundY - contactY;
     }
 
+    /**
+     * snapToGround — alias for groundAtY; keeps feet / props locked to a known
+     * floor height (deck, ground, platform) every frame. Call after any parent
+     * transform so the contact point is exact.
+     */
+    function snapToGround(object, groundY, contactY = 0) {
+      groundAtY(object, groundY, contactY);
+    }
+
+    /**
+     * releaseHeldItem / captureHeldItem — hand-off helpers so a prop is never
+     * drawn in two hands at once. During a transit the source releases (heldItem
+     * cleared) and the target captures (heldItem set) at the exact beat times.
+     */
+    function releaseHeldItem(char, t = 0) {
+      if (char && char.setState) char.setState({ heldItem: null }, t);
+    }
+    function captureHeldItem(char, item, t = 0) {
+      if (char && char.setState) char.setState({ heldItem: item }, t);
+    }
+
     function buildShotList(data) {
       if (Array.isArray(data.shots) && data.shots.length > 0) return data.shots;
       return [{
@@ -230,7 +251,10 @@
           attachToParent,
           attachLightBeam,
           groundAtY,
+          snapToGround,
           startTransit,
+          releaseHeldItem,
+          captureHeldItem,
           shot: sh,
           story,
           clayMode,

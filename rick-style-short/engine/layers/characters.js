@@ -19,6 +19,17 @@ import * as THREE from 'three';
 const INK = '#1B1530';
 const FPS = 24;
 
+// Deterministic string -> [0,1) hash (no Math.random, so renders are identical
+// across page loads and safe for arbitrary timestamp seeking).
+function nameHash(s) {
+  let h = 0;
+  const str = String(s ?? "hero");
+  for (let i = 0; i < str.length; i++) {
+    h = ((h << 5) - h + str.charCodeAt(i)) | 0;
+  }
+  return (h >>> 0) / 0xFFFFFFFF;
+}
+
 // -----------------------------------------------------------------------------
 // Easing (pure, deterministic)
 // -----------------------------------------------------------------------------
@@ -95,7 +106,8 @@ function blendDuration(st) {
   if (st.pose !== undefined) return 0.22;   // anticipation + settle on pose change
   if (st.expression !== undefined) return 0.14;
   if (st.facing !== undefined) return 0.20;  // paper turn
-  if (st.heldItem !== undefined) return 0.08;
+  // heldItem snaps instantly so a hand-off never shows the prop in two hands.
+  if (st.heldItem !== undefined) return 0.0;
   return 0.12;
 }
 
@@ -803,8 +815,10 @@ export class VinylCardCharacter {
       heldItem: null,
       heldItemColor: null,
       scale: 1.0,
-      phaseOffset: Math.random() * 6,
-      blinkPeriod: 3.1 + Math.random() * 1.8,
+      // Deterministic per-character phase/blink derived from the name hash so
+      // every render is identical across page loads and arbitrary seeks.
+      phaseOffset: nameHash(cfg.name) * 6,
+      blinkPeriod: 3.1 + nameHash(cfg.name + "blink") * 1.8,
       lookX: 0,
       lookY: 0,
       lean: 0,

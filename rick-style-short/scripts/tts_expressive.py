@@ -1,18 +1,25 @@
 #!/usr/bin/env python3
 """
-Free, natural, emotion-directed multi-engine TTS (v5 Final).
+Free, natural, emotion-directed multi-engine TTS (v6 Final).
   --engine edge             (DEFAULT) Free Microsoft Neural TTS, zero API key, zero GPU,
-                            English & Arabic, exact WordBoundary timestamps + real
-                            SSML acting styles (<mstts:express-as>) per line.
+                            English & Arabic, exact WordBoundary timestamps + per-line
+                            emotion prosody (rate / pitch / volume). Pacing is shaped by
+                            clean punctuation (!, ..., ?) — NOT by raw SSML tags.
   --engine chatterbox-nano  Optional local CPU model (110M, MIT) with [chuckle]/[laugh]/[sigh].
   --engine gemini           Optional Google AI Studio free-tier API with natural acting directions.
   --engine custom           Use pre-recorded MP3/WAV lines.
 
-Honesty note: edge-tts neural voices are pleasant and expressive within the limits of
-a TTS model. Per-line <express-as> styles (cheerful, fearful, whispering, shouting, sad,
-anger, surprised...) plus prosody shifts give real energy changes — they are NOT the same
-as a human actor recording the line. For full human acting (genuine laughs, sobs, breathy
-whispers), use --engine chatterbox-nano (local CPU) or --engine gemini (API key).
+Honesty limits (read before choosing an engine):
+  * edge-tts is clean, emotive NEURAL NARRATION. Per-line emotion prosody gives real
+    energy shifts (excited vs scared vs sad vs triumphant) and exact word-level captions.
+    It is NOT a human actor: it cannot do genuine laughs, sobs, trembling, or breathy
+    whispers. For true human acting use --engine chatterbox-nano (local CPU) or
+    --engine gemini (requires GEMINI_API_KEY).
+  * Raw SSML (<speak>, <mstts:express-as>, <break>) is NOT passed to edge-tts.
+    edge_tts.Communicate() treats its first argument as PLAIN TEXT and XML-escapes it,
+    so SSML tags would either be spoken aloud or inflate audio duration. The edge path
+    uses safe per-line prosody only: rate ±30%, pitch clamped to -12Hz..+16Hz (never the
+    extreme ±70–110Hz shifts that cause chipmunk/monster distortion), and volume.
 
 Supports per-line "emotion", optional per-line "voice", and "speaker" passthrough so the
 right character's mouth moves at the exact moment they speak.
@@ -21,7 +28,6 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-import html
 import json
 import os
 import re
@@ -29,33 +35,60 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
-# Edge-TTS neural express-as styles. Not every voice supports every style; these map to
-# the styles most commonly available on mainstream neural voices (Guy, Brian, Aria, Ryan,
-# Christopher, Hamdan). Unsupported styles fall back gracefully to plain prosody.
+# Edge-TTS neural emotion prosody. All pitch values are clamped to -12Hz..+16Hz so the
+# voice stays natural (no chipmunk/monster distortion). Rates stay within a comfortable
+# spoken band; real acting comes from chatterbox-nano or gemini, not from edge-tts.
 EMOTION_MAP: dict[str, dict[str, Any]] = {
-    "narrator":   {"style": None,      "styledegree": 1, "rate": "+22%", "pitch": "+0Hz",  "volume": "+0%",  "dir": "warm, punchy storyteller pacing around 3.7 words/s"},
-    "excited":    {"style": "cheerful","styledegree": 2, "rate": "+20%", "pitch": "+6Hz",  "volume": "+10%", "dir": "genuinely excited, bright, upbeat energy"},
-    "scared":     {"style": "fearful", "styledegree": 2, "rate": "+14%", "pitch": "+5Hz",  "volume": "-4%",  "dir": "frightened, shaky, breathless"},
-    "panicked":   {"style": "fearful", "styledegree": 2, "rate": "+30%", "pitch": "+8Hz",  "volume": "+8%",  "dir": "urgent panic, fast and breathless"},
-    "laughing":   {"style": "cheerful","styledegree": 2, "rate": "+12%", "pitch": "+6Hz",  "volume": "+6%",  "dir": "amused, smiling while speaking"},
-    "joke":       {"style": "cheerful","styledegree": 1, "rate": "+10%", "pitch": "+4Hz",  "volume": "+4%",  "dir": "playful, witty, light comedic timing"},
-    "warm":       {"style": "friendly","styledegree": 1, "rate": "+2%",  "pitch": "+1Hz",  "volume": "+0%",  "dir": "gentle, heartfelt, warm and sincere"},
-    "shocked":    {"style": "surprised","styledegree": 2, "rate": "+16%", "pitch": "+8Hz",  "volume": "+9%",  "dir": "stunned disbelief, sharp surprised lift"},
-    "tense":      {"style": None,      "styledegree": 1, "rate": "+12%", "pitch": "-2Hz",  "volume": "+2%",  "dir": "tight, urgent, suspenseful anticipation"},
-    "curious":    {"style": "cheerful","styledegree": 1, "rate": "+6%",  "pitch": "+4Hz",  "volume": "+0%",  "dir": "intrigued, natural upward lift"},
-    "dramatic":   {"style": None,      "styledegree": 1, "rate": "-4%",  "pitch": "-5Hz",  "volume": "+6%",  "dir": "deliberate, heavy, cinematic weight"},
-    "whisper":    {"style": "whispering","styledegree": 2,"rate": "-4%",  "pitch": "-4Hz",  "volume": "-20%", "dir": "hushed, secretive close whisper"},
-    "angry":      {"style": "anger",   "styledegree": 2, "rate": "+18%", "pitch": "+3Hz",  "volume": "+12%", "dir": "sharp, intense, frustrated anger"},
-    "sad":        {"style": "sad",     "styledegree": 2, "rate": "-10%", "pitch": "-6Hz",  "volume": "-8%",  "dir": "soft, slower, heavy sorrowful emotion"},
-    "triumphant": {"style": "cheerful","styledegree": 2, "rate": "+10%", "pitch": "+4Hz",  "volume": "+10%", "dir": "proud, victorious, inspiring payoff"},
-    "deadpan":    {"style": None,      "styledegree": 1, "rate": "+2%",  "pitch": "-3Hz",  "volume": "-2%",  "dir": "dry, calm, deadpan comedic timing"},
+    "narrator":   {"rate": "+22%", "pitch": "+0Hz",  "volume": "+0%",  "dir": "warm, punchy storyteller pacing around 3.7 words/s"},
+    "excited":    {"rate": "+20%", "pitch": "+6Hz",  "volume": "+10%", "dir": "genuinely excited, bright, upbeat energy"},
+    "scared":     {"rate": "+14%", "pitch": "+5Hz",  "volume": "-4%",  "dir": "frightened, shaky, breathless"},
+    "panicked":   {"rate": "+30%", "pitch": "+8Hz",  "volume": "+8%",  "dir": "urgent panic, fast and breathless"},
+    "laughing":   {"rate": "+12%", "pitch": "+6Hz",  "volume": "+6%",  "dir": "amused, smiling while speaking"},
+    "joke":       {"rate": "+10%", "pitch": "+4Hz",  "volume": "+4%",  "dir": "playful, witty, light comedic timing"},
+    "warm":       {"rate": "+2%",  "pitch": "+1Hz",  "volume": "+0%",  "dir": "gentle, heartfelt, warm and sincere"},
+    "shocked":    {"rate": "+16%", "pitch": "+8Hz",  "volume": "+9%",  "dir": "stunned disbelief, sharp surprised lift"},
+    "tense":      {"rate": "+12%", "pitch": "-2Hz",  "volume": "+2%",  "dir": "tight, urgent, suspenseful anticipation"},
+    "curious":    {"rate": "+6%",  "pitch": "+4Hz",  "volume": "+0%",  "dir": "intrigued, natural upward lift"},
+    "dramatic":   {"rate": "-4%",  "pitch": "-5Hz",  "volume": "+6%",  "dir": "deliberate, heavy, cinematic weight"},
+    "whisper":    {"rate": "-4%",  "pitch": "-4Hz",  "volume": "-20%", "dir": "hushed, secretive close whisper"},
+    "angry":      {"rate": "+18%", "pitch": "+3Hz",  "volume": "+12%", "dir": "sharp, intense, frustrated anger"},
+    "sad":        {"rate": "-10%", "pitch": "-6Hz",  "volume": "-8%",  "dir": "soft, slower, heavy sorrowful emotion"},
+    "triumphant": {"rate": "+10%", "pitch": "+4Hz",  "volume": "+10%", "dir": "proud, victorious, inspiring payoff"},
+    "deadpan":    {"rate": "+2%",  "pitch": "-3Hz",  "volume": "-2%",  "dir": "dry, calm, deadpan comedic timing"},
 }
 
+# Safety clamps so edge-tts never produces chipmunk/monster distortion.
+PITCH_MIN_HZ = -12
+PITCH_MAX_HZ = 16
+RATE_MAX_PCT = 30
+
 TAG_RE = re.compile(r"\[(chuckle|laugh|sigh|cough|gasp)\]", re.IGNORECASE)
+PITCH_RE = re.compile(r"([+-]?\d+)Hz")
 
 
 def strip_tags(text: str) -> str:
     return re.sub(r"\s+", " ", TAG_RE.sub("", text)).strip()
+
+
+def clamp_pitch_hz(value_hz: int) -> int:
+    return max(PITCH_MIN_HZ, min(PITCH_MAX_HZ, value_hz))
+
+
+def clamp_pitch_str(pitch: str) -> str:
+    m = PITCH_RE.fullmatch(pitch.strip())
+    if not m:
+        return "+0Hz"
+    return f"{clamp_pitch_hz(int(m.group(1))):+d}Hz"
+
+
+def clamp_rate_pct(rate: str) -> str:
+    r = rate.strip().rstrip("%")
+    try:
+        v = float(r)
+    except ValueError:
+        return "+0%"
+    v = max(-RATE_MAX_PCT, min(RATE_MAX_PCT, v))
+    return f"{v:+.0f}%"
 
 
 def probe_duration(path: Path) -> float:
@@ -109,7 +142,7 @@ def strip_injected_silence(path: Path, words: list[dict[str, Any]]) -> None:
         for s, e in intervals:
             if e <= t:
                 removed += e - s
-            elif s < t:  # t inside a removed interval (should not happen for word starts)
+            elif s < t:
                 removed += t - s
         return t - removed
 
@@ -133,25 +166,6 @@ def even_timings(text: str, start: float, dur: float) -> list[dict[str, Any]]:
     return out
 
 
-def build_ssml(text: str, voice: str, emotion: str, lang: str) -> str:
-    """Wrap clean text in SSML with a real mstts:express-as acting style + prosody."""
-    emo = EMOTION_MAP.get(emotion, EMOTION_MAP["narrator"])
-    safe = html.escape(strip_tags(text), quote=False)
-    style_attr = f' style="{emo["style"]}" styledegree="{emo["styledegree"]}"' if emo["style"] else ""
-    return (
-        f'<speak version="1.0" xmlns="http://www.w3.org/2001/10/synthesis" '
-        f'xmlns:mstts="https://www.w3.org/2001/mstts" xml:lang="{lang}">\n'
-        f'  <voice name="{voice}">\n'
-        f'    <mstts:express-as{style_attr}>\n'
-        f'      <prosody rate="{emo["rate"]}" pitch="{emo["pitch"]}" volume="{emo["volume"]}">\n'
-        f'        {safe}\n'
-        f'      </prosody>\n'
-        f'    </mstts:express-as>\n'
-        f'  </voice>\n'
-        f'</speak>'
-    )
-
-
 async def _stream_comm(comm, out_mp3: Path, start: float, fallback_text: str) -> tuple[float, list[dict[str, Any]]]:
     words: list[dict[str, Any]] = []
     with open(out_mp3, "wb") as f:
@@ -170,23 +184,27 @@ async def synth_edge(text: str, voice: str, emotion: str, out_mp3: Path, start: 
     import edge_tts
     clean = strip_tags(text)
     emo = EMOTION_MAP.get(emotion, EMOTION_MAP["narrator"])
+
+    # edge_tts.Communicate() treats its first argument as PLAIN TEXT and XML-escapes it,
+    # so we NEVER pass raw <speak>/<mstts:express-as> SSML. We pass clean text plus
+    # per-line prosody (rate / pitch / volume). Pacing comes from the text's own
+    # punctuation (!, ..., ?). Pitch/rate are clamped to stay natural.
+    rate = clamp_rate_pct(emo["rate"])
+    pitch = clamp_pitch_str(emo["pitch"])
+    volume = emo["volume"]
+
     # Generous sanity cap: spoken word rarely needs more than ~0.55s/word even slowly.
-    # If the SSML endpoint inflates timing (observed with some proxies/endpoints),
-    # fall back to plain per-line prosody so captions and lip-sync stay exact.
     max_sane = max(2.0, len(clean.split()) * 0.55) * 2.2
 
-    ssml = build_ssml(text, voice, emotion, lang)
-    comm = edge_tts.Communicate(ssml, voice=voice)
+    comm = edge_tts.Communicate(clean, voice=voice, rate=rate, pitch=pitch, volume=volume)
     total, words = await _stream_comm(comm, out_mp3, start, clean)
 
     if total > max_sane:
         print(
-            f"  warn: SSML/express-as took {total:.1f}s for '{clean[:40]}...' "
-            f"(expected < {max_sane:.1f}s); falling back to plain neural prosody.",
+            f"  warn: edge-tts took {total:.1f}s for '{clean[:40]}...' "
+            f"(expected < {max_sane:.1f}s); audio may contain endpoint-injected silence.",
             flush=True,
         )
-        comm = edge_tts.Communicate(clean, voice=voice, rate=emo["rate"], pitch=emo["pitch"], volume=emo["volume"])
-        total, words = await _stream_comm(comm, out_mp3, start, clean)
 
     # The TTS endpoint behind some proxies injects ~1s silence gaps between
     # sentences. Strip them and remap the WordBoundary captions so lip-sync
@@ -265,7 +283,6 @@ def main() -> None:
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     lang = story.get("language", "en")
-    ssml_lang = "ar-XA" if lang.startswith("ar") else "en-US"
     default_voice = args.voice or story.get("voice") or ("ar-AE-HamdanNeural" if lang.startswith("ar") else "en-US-GuyNeural")
 
     cursor = 0.0
@@ -282,7 +299,7 @@ def main() -> None:
         fp = out_dir / f"line_{idx:02d}.{ext}"
 
         if args.engine == "edge":
-            dur, words = asyncio.run(synth_edge(text, line_voice, emo, fp, cursor, ssml_lang))
+            dur, words = asyncio.run(synth_edge(text, line_voice, emo, fp, cursor, "en-US" if not lang.startswith("ar") else "ar-XA"))
         elif args.engine == "chatterbox-nano":
             dur, words = synth_chatterbox_nano(text, args.ref_audio, fp, cursor)
         elif args.engine == "gemini":

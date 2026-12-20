@@ -1,9 +1,9 @@
 ---
 name: rick-style-short
-description: Autonomous high-craft 3D cartoon Shorts engine (v5 — 55-66 s, 9:16, 24-30 fps, CPU-only Three.js + Playwright/SwiftShader + FFmpeg, NO Blender, NO Kokoro). Give it ANY story idea (true event, fiction, comedy, sci-fi, history, original) and it builds viral-hook scripting, expressive sticker characters with per-character lip-sync, deterministic pose-to-pose animation, two-segment articulated limbs, proportional hand-held/hand-off props, custom animated 3D sceneModules per shot, real vertex-displaced liquid, vehicle parenting, light beams, kinetic captions, and emotion-matched free voices.
+description: Autonomous high-craft 3D cartoon Shorts engine (v6 — 55-66 s, 9:16, 24-30 fps, CPU-only Three.js + Playwright/SwiftShader + FFmpeg, NO Blender, NO Kokoro). Give it ANY story idea (true event, fiction, comedy, sci-fi, history, original) and it builds viral-hook scripting, expressive sticker characters with per-character lip-sync, deterministic pose-to-pose animation, two-segment articulated limbs, proportional hand-held/hand-off props, custom animated 3D sceneModules per shot, real vertex-displaced liquid, vehicle parenting, light beams, kinetic captions, and emotion-matched free voices.
 ---
 
-# rick-style-short (v5) — Story-Driven Animated Shorts Engine
+# rick-style-short (v6) — Story-Driven Animated Shorts Engine
 
 **Internal skill name: `rick-style-short`** (folder + `SKILL.md` name kept unchanged).
 
@@ -13,18 +13,18 @@ Give this skill **ANY short story prompt** — true events, history, fiction, co
 
 Linux 64-bit, AMD EPYC 2 cores (1 thread each), 8 GB RAM (~7.5 GB usable) + 4 GB swap, **NO GPU** (CPU-only WebGL via SwiftShader). No Blender required. Reliably renders a 720×1280 (9:16), ~55–66 s short at 24–30 fps without OOM, timeouts, or broken frames. Single worker only.
 
-## What changed structurally (v4 → v5)
+## What changed structurally (v4 → v6)
 
-| System | v4 problem | v5 fix |
+| System | v4 problem | v6 fix |
 |---|---|---|
-| **Characters** (`engine/layers/characters.js`) | Stiff `Math.sin` loops, instant pose snaps, floppy single-stroke limbs, sliding feet, frame-rate/seek-order-dependent turning. | **100% pure deterministic function of `t`**: eased pose-to-pose blending (anticipation, overshoot, settle), real two-segment arms (shoulder→elbow→hand) and legs (hip→knee→foot), grounded foot planting (no sliding), deterministic paper turns (function of `t` since flip), secondary motion on scarves/head bob. |
-| **Props** | Oversized blocks, floating duplicates. | Proportionally scaled, recognizable held items locked to the hand; **hand-off system** (`startTransit()`) arcs a prop from hand A → hand B (no duplicate floating prop); 3D `PropSprite` for in-transit props. |
-| **Water / liquid** (`engine/layers/shapes.js`) | Rigid extruded block + row of grey dodecahedron "speed bumps". | Real animated **vertex-displaced liquid plane** (layered Gerstner/sine motion in a SwiftShader GPU shader), foam crests, depth tinting, 4-band cel shading. |
-| **Environment** | Flat brick walls, bare boxes, floating glow dots. | Beveled buildings with doors/windows/cornices, boats/rafts/carts with **named attachment points**, crates/barrels/benches, doors/vents/pipes/ladders, flashlight, fog layers, soft clouds. |
-| **Scene state** (`engine/index.html`) | `sh.states` overwrote `b.states` every frame; no parenting/grounding/beam helpers. | Deterministic precedence: **shot defaults → beat overrides evaluated at `t` → clean reset on shot change**. New helpers: `attachToParent(child, parent, offset)` (characters/props locked to moving boats/carts/platforms), `attachLightBeam(source, target/dir)` (beam locked to flashlight/lamp world position/direction), `groundAtY(obj, groundY)` (feet/props never float or sink). |
-| **Voice** (`scripts/tts_expressive.py`) | Flat global rate/pitch/volume per line; sounded like a news anchor. | **SSML `<mstts:express-as>` acting styles** per line (cheerful, fearful, whispering, shouting, anger, surprised, sad...) + prosody, for real energy shifts. Auto-falls back to plain neural prosody if the endpoint inflates SSML timing (with a clear warning). Exact word-level captions + per-line `speaker` passthrough kept intact. `--voice-test` audition mode included. |
+| **Characters** (`engine/layers/characters.js`) | Stiff `Math.sin` loops, instant pose snaps, floppy single-stroke limbs, sliding feet, frame-rate/seek-order-dependent turning, `Math.random()` per load. | **100% pure deterministic function of `t`**: per-character phase/blink derived from a name hash (no `Math.random`), eased pose-to-pose blending (anticipation, overshoot, settle), real two-segment arms (shoulder→elbow→hand) and legs (hip→knee→foot), grounded foot planting (no sliding), deterministic paper turns (function of `t` since flip), secondary motion on scarves/head bob. `heldItem` snaps instantly so hand-offs never show a prop in two hands. |
+| **Props** | Oversized blocks, floating duplicates. | Proportionally scaled, recognizable held items locked to the hand; **hand-off system** (`startTransit()`) arcs a prop from hand A → hand B (no duplicate floating prop); 3D `PropSprite` for in-transit props; `releaseHeldItem()`/`captureHeldItem()` helpers make targets pure functions of `t`. |
+| **Water / liquid** (`engine/layers/shapes.js`) | Rigid extruded block + row of grey dodecahedron "speed bumps". | Real animated **vertex-displaced liquid plane** (layered Gerstner motion in a SwiftShader GPU shader), foam crests, depth tinting, 4-band cel shading with a lifted shadow floor. Fragment shader uses an **analytic normal** (no `dFdx/dfdy` derivatives) so it validates and runs on CPU-only SwiftShader. |
+| **Environment** | Flat brick walls, bare boxes, floating glow dots. | Beveled buildings with doors/windows/cornices, boats/rafts/carts with **named attachment points**, crates/barrels/benches, doors/vents/pipes/ladders, flashlight, fog layers, soft clouds. All build-time placement seeded (no unseeded `Math.random()`). |
+| **Scene state** (`engine/index.html`) | `sh.states` overwrote `b.states` every frame; no parenting/grounding/beam helpers. | Deterministic precedence: **shot defaults → beat overrides evaluated at `t` → clean reset on shot change**. New helpers: `attachToParent(child, parent, offset)`, `attachLightBeam(source, target/dir)`, `groundAtY(obj, groundY)` / `snapToGround(obj, groundY)`, `releaseHeldItem(char)`, `captureHeldItem(char, item)`. Prop hand-offs update **after** character poses so they never lag or duplicate. |
+| **Voice** (`scripts/tts_expressive.py`) | Flat global rate/pitch/volume per line; sounded like a news anchor. Raw SSML was XML-escaped and read aloud. | **Plain text + per-line emotion prosody** (rate / pitch / volume) — never raw `<speak>`/`<mstts:express-as>` SSML. Pitch clamped to **-12Hz..+16Hz** (no chipmunk/monster distortion); pacing shaped by punctuation (`!`, `...`, `?`). Exact word-level captions + per-line `speaker` passthrough kept intact. `--voice-test` audition mode included. |
 | **Captions** (`engine/layers/color.js`) | Single-line active pop. | Active-word scale + vertical bounce + `#FFCA28` pop, thick `#140F26` ink outline at 70% height, **two-line wrap** so captions never block faces, zero social-media UI overlays. |
-| **QA** | Blind generation, zero visual inspection. | **Mandatory contact-sheet step** (start/mid/end keyframe of every shot) before encoding, plus a verification checklist (below). |
+| **QA & tests** | Blind generation, zero visual inspection. | **Mandatory contact-sheet step** (start/mid/end keyframe of every shot) before encoding (`--skip-qa` to bypass). New headless tests: `tools/test_rig.mjs` (determinism, cold-seek, no console errors) and `tools/test_engine.mjs` (all shot modules build/update seek-safe across the timeline). `render_frames.mjs` fails loudly on any browser console/page error. |
 
 ## Non-negotiable output rules (enforced by the engine + QA gate)
 
@@ -40,7 +40,7 @@ Linux 64-bit, AMD EPYC 2 cores (1 thread each), 8 GB RAM (~7.5 GB usable) + 4 GB
 
 ```bash
 # 1. Unpack the skill (keeps internal name rick-style-short)
-unzip FA_Noy_Skill_v5.zip
+unzip FA_Noy_Skill_v6_kilo.zip
 cd rick-style-short
 
 # 2. Install one-time (Node engine + Python deps + FFmpeg + Chromium)
@@ -139,12 +139,12 @@ Check every shot for:
 
 ## Voice engines — honest capabilities
 
-- **`edge` (default, free, no API key, no GPU):** Microsoft Neural voices (`en-US-GuyNeural` default, `en-US-BrianMultilingualNeural`, `en-GB-RyanNeural`, `en-US-AriaNeural`; Arabic `ar-AE-HamdanNeural`). Per-line emotion via SSML `<mstts:express-as>` + prosody, exact WordBoundary captions. **Honest limit:** these are neural TTS, not a human actor — energy shifts are real but bounded; some endpoints/proxies inflate SSML timing, in which case the pipeline auto-falls back to plain per-line prosody and prints a warning.
+- **`edge` (default, free, no API key, no GPU):** Microsoft Neural voices (`en-US-GuyNeural` default, `en-US-BrianMultilingualNeural`, `en-GB-RyanNeural`, `en-US-AriaNeural`; Arabic `ar-AE-HamdanNeural`). Per-line emotion via **plain text + per-line prosody** (rate / pitch / volume) — never raw SSML. Pitch is clamped to **-12Hz..+16Hz** so the voice stays natural (no chipmunk/monster distortion); pacing is shaped by the text's own punctuation (`!`, `...`, `?`). Exact WordBoundary captions + per-line `speaker` passthrough. **Honest limit:** these are neural TTS, not a human actor — energy shifts are real but bounded. edge-tts cannot do genuine laughs, sobs, trembling, or breathy whispers.
 - **`chatterbox-nano` (optional, local CPU, 110M MIT model):** full human acting with `[chuckle]`, `[laugh]`, `[sigh]` tags. Best for laughs/whispers; heavier CPU use — test on this 2-core box first.
 - **`gemini` (optional, free-tier API, `GEMINI_API_KEY`):** natural-language acting directions. Requires network and an API key.
 - **`custom`:** your own MP3/WAV lines.
 
-Flat rate/pitch shifts do **not** equal real acting — that is why v5 uses express-as styles (or chatterbox/gemini) instead of only global offsets.
+Raw SSML (`<speak>`, `<mstts:express-as>`, `<break>`) is **not** passed to edge-tts: `edge_tts.Communicate()` treats its first argument as plain text and XML-escapes it, so SSML tags would be spoken aloud or inflate audio duration. Flat rate/pitch shifts do **not** equal real acting — that is why true human acting requires chatterbox-nano or gemini instead of only global offsets.
 
 ## CPU / SwiftShader trade-offs
 
@@ -158,20 +158,22 @@ Flat rate/pitch shifts do **not** equal real acting — that is why v5 uses expr
 ```
 rick-style-short/
   SKILL.md
-  engine/index.html            # render loop: state precedence, attachToParent, attachLightBeam, groundAtY, startTransit (hand-offs)
-  engine/layers/characters.js  # deterministic sticker rig, articulated limbs, held props, PropSprite
-  engine/layers/shapes.js      # vertex-displaced liquid, buildings, vehicles, furniture, doors, fog, clouds
+  engine/index.html            # render loop: state precedence, attachToParent, attachLightBeam, groundAtY, snapToGround, startTransit, releaseHeldItem, captureHeldItem (hand-offs)
+  engine/layers/characters.js  # deterministic sticker rig (nameHash, no Math.random), articulated limbs, held props, PropSprite
+  engine/layers/shapes.js      # vertex-displaced liquid (SwiftShader-safe, no dFdx/dfdy), buildings, vehicles, furniture, doors, fog, clouds
   engine/layers/light.js       # moods, bloom, soft particles, attachLightBeam
   engine/layers/paint.js       # 4-band cel ramp, rim shader, gouache textures, outlines
   engine/layers/camera.js      # spline rig + critically damped spring
   engine/layers/color.js       # kinetic captions (no social UI)
   engine/layers/world.js       # fallback diorama biome
-  engine/scenes/<slug>/shot_*.js   # custom animated sceneModule per shot
-  scripts/build_video.py       # pipeline incl. mandatory contact-sheet QA
+  engine/scenes/<slug>/shot_*.js   # custom animated sceneModule per shot (e.g. demo_handoff/)
+  scripts/build_video.py       # pipeline incl. mandatory contact-sheet QA (--skip-qa to bypass)
   scripts/make_contact_sheet.py
-  scripts/tts_expressive.py    # expressive TTS + --voice-test
+  scripts/tts_expressive.py    # expressive TTS (plain-text prosody) + --voice-test
   scripts/mix_audio.py         # -14 LUFS mix
-  scripts/render_frames.mjs    # single-worker SwiftShader renderer
+  scripts/render_frames.mjs    # single-worker SwiftShader renderer (fails on console/page errors)
   scripts/example_story.json   # filled-in example story (The Lantern That Won the Storm)
   tools/check_story.py         # story + sceneModule validator
+  tools/test_rig.mjs           # headless rig determinism / cold-seek / no-error test
+  tools/test_engine.mjs        # headless engine smoke test across all shot modules
 ```

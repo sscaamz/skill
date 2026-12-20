@@ -30,16 +30,17 @@ export function makeRand(seed = 101) {
 /* createLiquidWave — real animated vertex-displaced water/liquid     */
 /* ------------------------------------------------------------------ */
 const WATER_VS = `
-  #extension GL_OES_standard_derivatives : enable
   uniform float uTime;
   uniform vec3 uLightDir;
   varying vec3 vWorldPos;
   varying float vWaveHeight;
+  varying vec3 vNormal;
   void main() {
     vec2 p = position.xz;
     vec3 w = position;
 
-    // Layered Gerstner-style waves (spatial + temporal, all in uTime)
+    // Layered Gerstner-style waves (spatial + temporal, all in uTime).
+    // No fragment derivatives — SwiftShader / CPU WebGL safe.
     float k1 = 1.5,  w1 = 1.00, a1 = 0.20, q1 = 0.55;
     float k2 = 2.2,  w2 = 1.60, a2 = 0.13, q2 = 0.50;
     float k3 = 3.1,  w3 = 2.20, a3 = 0.08, q3 = 0.45;
@@ -56,9 +57,28 @@ const WATER_VS = `
     w.z += (a1 / k1) * sin(f1) * q1 * d1.y + (a2 / k2) * sin(f2) * q2 * d2.y + (a3 / k3) * sin(f3) * q3 * d3.y;
     w.y += a1 * cos(f1) + a2 * cos(f2) + a3 * cos(f3);
 
+    // Analytic surface normal (cross of the two partial tangents) so the
+    // fragment shader can shade without dFdx/dfdy derivatives.
+    float c1 = cos(f1), c2 = cos(f2), c3 = cos(f3);
+    float s1 = sin(f1), s2 = sin(f2), s3 = sin(f3);
+
+    // dP/dx = (dx/dx, dy/dx, dz/dx)
+    float tx = 1.0 + a1 * q1 * d1.x * d1.x * c1 + a2 * q2 * d2.x * d2.x * c2 + a3 * q3 * d3.x * d3.x * c3;
+    float ty = -(a1 * k1 * d1.x * s1 + a2 * k2 * d2.x * s2 + a3 * k3 * d3.x * s3);
+    float tz = a1 * q1 * d1.x * d1.y * c1 + a2 * q2 * d2.x * d2.y * c2 + a3 * q3 * d3.x * d3.y * c3;
+
+    // dP/dz = (dx/dz, dy/dz, dz/dz)
+    float bx = a1 * q1 * d1.x * d1.y * c1 + a2 * q2 * d2.x * d2.y * c2 + a3 * q3 * d3.x * d3.y * c3;
+    float by = -(a1 * k1 * d1.y * s1 + a2 * k2 * d2.y * s2 + a3 * k3 * d3.y * s3);
+    float bz = 1.0 + a1 * q1 * d1.y * d1.y * c1 + a2 * q2 * d2.y * d2.y * c2 + a3 * q3 * d3.y * d3.y * c3;
+
+    // normal = normalize(cross(dP/dx, dP/dz))
+    vec3 n = normalize(cross(vec3(tx, ty, tz), vec3(bx, by, bz)));
+
     vec4 world = modelMatrix * vec4(w, 1.0);
     vWorldPos = world.xyz;
     vWaveHeight = w.y;
+    vNormal = normalize(normalMatrix * n);
     gl_Position = projectionMatrix * modelViewMatrix * vec4(w, 1.0);
   }
 `;
@@ -71,18 +91,17 @@ const WATER_FS = `
   uniform vec3 uLightDir;
   varying vec3 vWorldPos;
   varying float vWaveHeight;
+  varying vec3 vNormal;
   void main() {
-    vec3 n = normalize(cross(dFdx(vWorldPos), dFdy(vWorldPos)));
-    float slope = 1.0 - dot(n, vec3(0.0, 1.0, 0.0));
-    float shade = clamp(dot(normalize(uLightDir), n), -0.2, 1.0);
-    // 4-band cel ramp
+    float shade = clamp(dot(normalize(uLightDir), vNormal), -0.2, 1.0);
+    // 4-band cel ramp with a lifted shadow floor (no double-darkening).
     float band = floor(shade * 4.0 + 0.5) / 4.0;
     band = clamp(band, 0.12, 1.0);
     float depth = smoothstep(0.0, 0.7, vWaveHeight * 2.5);
     vec3 col = mix(uDeepColor, uShallowColor, depth);
-    col = col * shade * band;
-    // Foam crests where the surface is steepest
-    float foam = smoothstep(0.50, 0.88, slope);
+    col = col * mix(0.45, 1.0, band);
+    // Foam crests at the high points of the wave (no derivative slope needed).
+    float foam = smoothstep(0.55, 0.95, vWaveHeight * 2.0);
     col = mix(col, uFoamColor, foam * 0.95);
     gl_FragColor = vec4(col, 1.0);
   }
@@ -232,8 +251,10 @@ export function createVehicle(opts = {}) {
     kind = 'boat',       // boat | raft | cart
     color = '#8F5E3B', trimColor = '#6B4226', accent = '#F4C430',
     length = 4.6, width = 1.8, height = 1.1,
+    seed = 101,          // stable seed so rebuilds are deterministic
     clayMode = false, paint, light,
   } = opts;
+  const rv = makeRand(seed);
 
   const mat = (c) => paint.createPaintedMaterial(c, { clayMode });
   const g = new THREE.Group();
@@ -309,8 +330,8 @@ export function createVehicle(opts = {}) {
     starboard_front: [halfW * 0.7, deckY, length * 0.25 * s],
   };
 
-  // Gentle float on water (pure function of t)
-  g.userData.vehicle = { kind, floatPhase: Math.random() * 6 };
+  // Gentle float on water (pure function of t; seeded so rebuilds are identical)
+  g.userData.vehicle = { kind, floatPhase: rv() * 6 };
 
   return {
     group: g,

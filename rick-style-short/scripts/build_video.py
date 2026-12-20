@@ -36,6 +36,7 @@ def main() -> None:
     ap.add_argument("--ref-audio", default=None)
     ap.add_argument("--music", default=None)
     ap.add_argument("--resume", action="store_true")
+    ap.add_argument("--skip-qa", action="store_true", help="Skip the mandatory contact-sheet QA step (not recommended)")
     ap.add_argument("--out", default=None)
     args = ap.parse_args()
 
@@ -82,17 +83,21 @@ def main() -> None:
     run(rcmd)
 
     # Gate 3b: MANDATORY contact-sheet keyframe QA before encoding.
-    if args.mode in ("animatic", "final", "hd"):
+    # Run for any motion mode; bypass only with explicit --skip-qa.
+    if args.mode in ("animatic", "final", "hd") and not args.skip_qa:
         sheet = work / f"contact_sheet_{args.mode}.png"
         run([
             sys.executable, str(ROOT / "scripts" / "make_contact_sheet.py"),
             "--frames", str(frm_dir), "--story", str(resolved), "--fps", str(fps),
             "--out", str(sheet),
         ])
-        print(f"\n>>> QA CONTACT SHEET: {sheet}")
+        print(f"\n>>> QA CONTACT SHEET (mandatory): {sheet}")
         print("    Review start/mid/end keyframes of every shot BEFORE final encode.")
         print("    Check: floating/duplicated props, clipping, wrong character count,")
         print("    stray light beams, closed mouths on silent characters, static actors.")
+        print("    Re-run with --skip-qa only after you have inspected the sheet.")
+    elif args.mode in ("animatic", "final", "hd") and args.skip_qa:
+        print("\n>>> QA CONTACT SHEET skipped (--skip-qa).")
 
     if args.mode in ("clay", "still"):
         print(f"\nPreview frames saved to {frm_dir}")
