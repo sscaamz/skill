@@ -1,6 +1,8 @@
 // Shot 03 — The lantern beam punches through fog toward the coast.
 // Demonstrates: attachLightBeam locked to a hand-held lantern's world position,
 // campfire with embers, practical light, thick fog.
+import { handWorldPos3D } from '../../layers/characters.js';
+
 export function buildScene({ THREE, scene, paint, light, shapes, makeCharacter, groundAtY, attachLightBeam, shot, clayMode }) {
   const mat = (c) => paint.createPaintedMaterial(c, { clayMode });
 
@@ -33,10 +35,10 @@ export function buildScene({ THREE, scene, paint, light, shapes, makeCharacter, 
       wave.update(t);
       fog.update(t);
       fire.update(t);
-      groundAtY(captain.group, 0, 0.03);
-      groundAtY(mate.group, 0, 0.03);
+      groundAtY(captain, 0, 0.03);
+      groundAtY(mate, 0, 0.03);
       // Beam follows the lantern in the mate's hand (deterministic in t via handWorldPos)
-      beamSource.position.copy(mate.handWorldPos(1));
+      beamSource.position.copy(handWorldPos3D(mate, 1));
       beam.update(t);
     },
   };

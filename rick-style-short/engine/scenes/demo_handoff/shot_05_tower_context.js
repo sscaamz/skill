@@ -30,8 +30,8 @@ export function buildScene({ THREE, scene, paint, light, shapes, makeCharacter, 
       wave.update(t);
       embers.position.y = Math.sin(t * 1.1) * 0.3;
       embers.rotation.y = t * 0.05;
-      groundAtY(captain.group, 0, 0.03);
-      groundAtY(mate.group, 0, 0.03);
+      groundAtY(captain, 0, 0.03);
+      groundAtY(mate, 0, 0.03);
     },
   };
 }

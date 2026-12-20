@@ -1,7 +1,9 @@
 // Shot 02 — The lantern passes hand to hand through the spray.
 // Demonstrates: hand-off prop arc (hand A → hand B), per-character lip-sync states,
 // zero duplicate floating props.
-export function buildScene({ THREE, scene, paint, light, shapes, makeCharacter, attachToParent, startTransit, releaseHeldItem, captureHeldItem, shot, clayMode }) {
+import { setState3D, getEffectiveConfig3D, handWorldPos3D } from '../../layers/characters.js';
+
+export function buildScene({ THREE, scene, paint, light, shapes, makeCharacter, attachToParent, groundAtY, startTransit, releaseHeldItem, captureHeldItem, shot, clayMode }) {
   const mat = (c) => paint.createPaintedMaterial(c, { clayMode });
 
   const wave = shapes.createLiquidWave({
@@ -24,16 +26,12 @@ export function buildScene({ THREE, scene, paint, light, shapes, makeCharacter, 
   const captain = makeCharacter({ name: 'captain', outfit: 'sailor', pos: [0, 0, -0.4], pose: 'give', expression: 'determined', heldItem: 'lantern', scale: 0.95 }, 0);
   const mate = makeCharacter({ name: 'mate', outfit: 'civilian', pos: [1.7, 0, -0.9], pose: 'receive', expression: 'worried', scale: 0.9 }, 1);
 
-  const lockCaptain = attachToParent(captain.group, boat.group, [0, 1.16, -0.35]);
-  const lockMate = attachToParent(mate.group, boat.group, [1.7, 1.16, -0.95]);
+  const lockCaptain = attachToParent(captain, boat.group, [0, 1.16, -0.35]);
+  const lockMate = attachToParent(mate, boat.group, [1.7, 1.16, -0.95]);
 
-  // Lantern arcs from captain's right hand → mate's right hand between t0 and t1.
-  // Captain holds it until t0, then releases; the transit sprite is the ONLY
-  // lantern in flight (no floating duplicate). Mate captures at t1.
-  // All targets are pure functions of t (no sticky flags) so arbitrary seeks
-  // are deterministic; setState fires only on a discrete change.
-  const t0 = shot.start + 1.5; // 13.5s
-  const t1 = shot.start + 3.5; // 15.5s
+  // Hand-off: lantern arcs from captain's right hand → mate's right hand (t=1.0→2.0s)
+  const t0 = shot.start + 1.0;
+  const t1 = shot.start + 2.0;
   startTransit({ item: 'lantern', fromChar: captain, fromSide: 1, toChar: mate, toSide: 1, t0, t1, arcHeight: 1.7 });
 
   return {
@@ -43,20 +41,29 @@ export function buildScene({ THREE, scene, paint, light, shapes, makeCharacter, 
       fog.update(t);
       lockCaptain.update(t);
       lockMate.update(t);
+      groundAtY(captain, 1.16, 0.03);
+      groundAtY(mate, 1.16, 0.03);
 
-      // Captain holds until t0, then releases; transit sprite carries the lantern.
+      // Captain holds until t0, then releases; transit sprite carries the lantern
+      const cCfg = getEffectiveConfig3D(captain, t);
       const cHeld = t < t0 ? 'lantern' : null;
       const cPose = t < t0 ? 'give' : 'idle';
       const cExpr = t < t0 ? 'determined' : 'relieved';
-      if (captain.config.heldItem !== cHeld || captain.config.pose !== cPose || captain.config.expression !== cExpr) {
-        captain.setState({ heldItem: cHeld, pose: cPose, expression: cExpr }, t);
+      if (cCfg.heldItem !== cHeld || cCfg.pose !== cPose || cCfg.expression !== cExpr) {
+        releaseHeldItem(captain, t);
+        captureHeldItem(captain, cHeld, '#FFE082', t);
+        setState3D(captain, { pose: cPose, expression: cExpr }, t);
       }
-      // Mate captures at t1.
+
+      // Mate captures at t1
+      const mCfg = getEffectiveConfig3D(mate, t);
       const mHeld = t >= t1 ? 'lantern' : null;
       const mPose = t >= t1 ? 'hold' : 'receive';
       const mExpr = t >= t1 ? 'triumphant' : 'worried';
-      if (mate.config.heldItem !== mHeld || mate.config.pose !== mPose || mate.config.expression !== mExpr) {
-        mate.setState({ heldItem: mHeld, pose: mPose, expression: mExpr }, t);
+      if (mCfg.heldItem !== mHeld || mCfg.pose !== mPose || mCfg.expression !== mExpr) {
+        releaseHeldItem(mate, t);
+        captureHeldItem(mate, mHeld, '#FFE082', t);
+        setState3D(mate, { pose: mPose, expression: mExpr }, t);
       }
     },
   };

@@ -25,8 +25,8 @@ export function buildScene({ THREE, scene, paint, light, shapes, makeCharacter, 
   return {
     update(t, localT, localU) {
       wave.update(t);
-      groundAtY(captain.group, 0, 0.03);
-      groundAtY(mate.group, 0, 0.03);
+      groundAtY(captain, 0, 0.03);
+      groundAtY(mate, 0, 0.03);
     },
   };
 }

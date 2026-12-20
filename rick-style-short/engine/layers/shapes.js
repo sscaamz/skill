@@ -1,35 +1,55 @@
-// Layer 02: PROCEDURAL STYLIZED 3D SHAPES (v6 Final)
-// Fast on CPU-only SwiftShader (2-core AMD EPYC, 8 GB RAM). Every motion is a
-// pure deterministic function of `t` so the renderer can seek to any timestamp.
-//
-// Building blocks:
-// - createLiquidWave      real animated vertex-displaced water/liquid (cel shaded, foam, depth tint)
-// - createBeveledBuilding brick/stone buildings with recessed windows, doors, cornices
-// - createVehicle          boat / raft / cart with named attachment points for parenting
-// - createFurniture        crate / barrel / bench / table props
-// - createDoor / createVent / createPipes / createLadder  set dressing
-// - createFlashlight       flashlight prop + attachLightBeam (in light.js)
-// - createCloudBank        soft drifting storybook clouds
-// - createSmokePlume       rising expanding smoke/steam/dust
-// - createRivetedTank      smooth domed tank with rings
-// - createStreetLamp       vintage lamp with bloom halo
-// - createFogLayer         horizontal atmosphere layer
-// - createCampfire         animated fire with glow and embers
+// Layer 02: PROCEDURAL STYLIZED 3D SHAPES (v7 Final)
+// Real 3D environment with proper ground planes, buildings with floors,
+// cinematic props, and vertex-displaced water. All motion is a pure
+// deterministic function of `t`. All placement is seeded.
 import * as THREE from 'three';
 import { createPaintedMaterial, createGouacheTexture, addIndigoOutline, getToonGradientMap, INK_COLOR } from './paint.js';
 import { createBloomHalo, createSoftParticles } from './light.js';
 
-/* ------------------------------------------------------------------ */
-/* Deterministic seeded random (placement only — never for motion)    */
-/* ------------------------------------------------------------------ */
+// -----------------------------------------------------------------------------
+// Deterministic seeded random (placement only)
+// -----------------------------------------------------------------------------
 export function makeRand(seed = 101) {
   let s = seed;
   return () => ((s = (s * 16807) % 2147483647) - 1) / 2147483646;
 }
 
-/* ------------------------------------------------------------------ */
-/* createLiquidWave — real animated vertex-displaced water/liquid     */
-/* ------------------------------------------------------------------ */
+// -----------------------------------------------------------------------------
+// createGroundPlane — proper textured ground with grid/farm/road detail
+// -----------------------------------------------------------------------------
+export function createGroundPlane(opts = {}) {
+  const {
+    size = 60, color = '#4D8F59', accent = '#366E43', pop = '#87C96B',
+    kind = 'grass', clayMode = false, paint,
+  } = opts;
+
+  const group = new THREE.Group();
+
+  const tex = clayMode ? null : createGouacheTexture(kind, color, accent, pop);
+  const mat = paint.createPaintedMaterial(clayMode ? '#c4c2cf' : '#FFFFFF', {
+    clayMode, texture: tex, repeat: [16, 16],
+  });
+
+  const ground = new THREE.Mesh(new THREE.PlaneGeometry(size, size), mat);
+  ground.rotation.x = -Math.PI / 2;
+  ground.receiveShadow = true;
+  group.add(ground);
+
+  // Subtle grid lines for depth perception (not in clay mode)
+  if (!clayMode) {
+    const grid = new THREE.GridHelper(size, 24, 0x2A1F4D, 0x5F4375);
+    grid.position.y = 0.01;
+    grid.material.transparent = true;
+    grid.material.opacity = 0.3;
+    group.add(grid);
+  }
+
+  return { group, mesh: ground };
+}
+
+// -----------------------------------------------------------------------------
+// createLiquidWave — real animated vertex-displaced water (Gerster waves)
+// -----------------------------------------------------------------------------
 const WATER_VS = `
   uniform float uTime;
   uniform vec3 uLightDir;
@@ -40,8 +60,6 @@ const WATER_VS = `
     vec2 p = position.xz;
     vec3 w = position;
 
-    // Layered Gerstner-style waves (spatial + temporal, all in uTime).
-    // No fragment derivatives — SwiftShader / CPU WebGL safe.
     float k1 = 1.4,  w1 = 1.10, a1 = 0.22, q1 = 0.55;
     float k2 = 2.1,  w2 = 1.70, a2 = 0.14, q2 = 0.50;
     float k3 = 3.0,  w3 = 2.40, a3 = 0.09, q3 = 0.45;
@@ -58,7 +76,6 @@ const WATER_VS = `
     w.z += (a1 / k1) * sin(f1) * q1 * d1.y + (a2 / k2) * sin(f2) * q2 * d2.y + (a3 / k3) * sin(f3) * q3 * d3.y;
     w.y += a1 * cos(f1) + a2 * cos(f2) + a3 * cos(f3);
 
-    // Analytic surface normal (cross of the two partial tangents)
     float c1 = cos(f1), c2 = cos(f2), c3 = cos(f3);
     float s1 = sin(f1), s2 = sin(f2), s3 = sin(f3);
 
@@ -91,13 +108,11 @@ const WATER_FS = `
   varying vec3 vNormal;
   void main() {
     float shade = clamp(dot(normalize(uLightDir), vNormal), -0.2, 1.0);
-    // 4-band cel ramp with a lifted shadow floor (no double-darkening).
     float band = floor(shade * 4.0 + 0.5) / 4.0;
     band = clamp(band, 0.15, 1.0);
     float depth = smoothstep(0.0, 0.7, vWaveHeight * 2.5);
     vec3 col = mix(uDeepColor, uShallowColor, depth);
     col = col * mix(0.50, 1.0, band);
-    // Foam crests at the high points of the wave (no derivative slope needed).
     float foam = smoothstep(0.60, 0.98, vWaveHeight * 2.2);
     col = mix(col, uFoamColor, foam * 0.92);
     gl_FragColor = vec4(col, 1.0);
@@ -106,14 +121,13 @@ const WATER_FS = `
 
 export function createLiquidWave(opts = {}) {
   const {
-    width = 26, height = 4.6, depth = 16,
+    width = 44, height = 5.2, depth = 26,
     color = '#2E5B7A', deepColor = '#16334A', shallowColor = '#6EA8C8', foamColor = '#FFFFFF',
     clayMode = false, paint, light,
   } = opts;
 
   const group = new THREE.Group();
-  const segsX = 64;
-  const segsZ = 32;
+  const segsX = 64, segsZ = 32;
   const geo = new THREE.PlaneGeometry(width, depth, segsX, segsZ);
   geo.rotateX(-Math.PI / 2);
   geo.center();
@@ -141,7 +155,7 @@ export function createLiquidWave(opts = {}) {
   mesh.receiveShadow = true;
   group.add(mesh);
 
-  // Foam stripe along the dominant wave crest (a thin sinuous ribbon on top)
+  // Foam ribbon
   const foamGeo = new THREE.PlaneGeometry(width * 0.85, 0.12, 40, 2);
   foamGeo.rotateX(-Math.PI / 2);
   foamGeo.center();
@@ -154,24 +168,21 @@ export function createLiquidWave(opts = {}) {
   group.add(foam);
 
   return {
-    group,
-    mesh,
-    foam,
+    group, mesh, foam,
     update(t) {
       if (mat.uniforms) mat.uniforms.uTime.value = t;
-      // Slow foam drift along the wave
       foam.position.z = Math.sin(t * 0.7) * 0.9;
       foam.rotation.z = Math.sin(t * 0.5) * 0.04;
     },
   };
 }
 
-/* ------------------------------------------------------------------ */
-/* createBeveledBuilding — detailed brick/stone building              */
-/* ------------------------------------------------------------------ */
+// -----------------------------------------------------------------------------
+// createBeveledBuilding — building with floors, windows, door, cornice, roof
+// -----------------------------------------------------------------------------
 export function createBeveledBuilding(opts = {}) {
   const {
-    width = 3.4, height = 6.0, depth = 2.8,
+    width = 5.0, height = 7.0, depth = 4.0,
     wallColor = '#B55239', trimColor = '#F0E2CC', windowColor = '#FFE4A0',
     doorColor = '#4A3428', roofColor = '#6E3B2E',
     cols = 2, rows = 3, clayMode = false, paint,
@@ -181,6 +192,7 @@ export function createBeveledBuilding(opts = {}) {
   const wTex = clayMode ? null : paint.createGouacheTexture('brick', wallColor, '#8F3C28', '#CC6B4E');
   const wallMat = paint.createPaintedMaterial(clayMode ? '#c4c2cf' : '#FFFFFF', { clayMode, texture: wTex, repeat: [2, 3] });
 
+  // Main building body (with real volume)
   const body = new THREE.Mesh(new THREE.BoxGeometry(width, height, depth), wallMat);
   body.position.y = height * 0.5;
   body.castShadow = true;
@@ -188,9 +200,19 @@ export function createBeveledBuilding(opts = {}) {
   paint.addIndigoOutline(body, 0.02, clayMode);
   g.add(body);
 
-  // Cornice with overhang
+  // Foundation (slightly wider)
+  const foundation = new THREE.Mesh(
+    new THREE.BoxGeometry(width + 0.2, 0.6, depth + 0.2),
+    paint.createPaintedMaterial('#4A3428', { clayMode })
+  );
+  foundation.position.y = 0.3;
+  foundation.castShadow = true;
+  paint.addIndigoOutline(foundation, 0.02, clayMode);
+  g.add(foundation);
+
+  // Cornice
   const cornice = new THREE.Mesh(
-    new THREE.BoxGeometry(width + 0.5, 0.4, depth + 0.5),
+    new THREE.BoxGeometry(width + 0.4, 0.4, depth + 0.4),
     paint.createPaintedMaterial(trimColor, { clayMode })
   );
   cornice.position.y = height + 0.18;
@@ -200,7 +222,7 @@ export function createBeveledBuilding(opts = {}) {
 
   // Roof
   const roof = new THREE.Mesh(
-    new THREE.BoxGeometry(width + 0.7, 0.55, depth + 0.7),
+    new THREE.BoxGeometry(width + 0.6, 0.55, depth + 0.6),
     paint.createPaintedMaterial(roofColor, { clayMode })
   );
   roof.position.y = height + 0.6;
@@ -209,12 +231,16 @@ export function createBeveledBuilding(opts = {}) {
   g.add(roof);
 
   // Chimney
-  const chimney = new THREE.Mesh(new THREE.BoxGeometry(0.4, 1.0, 0.4), paint.createPaintedMaterial(trimColor, { clayMode }));
+  const chimney = new THREE.Mesh(
+    new THREE.BoxGeometry(0.3, 1.0, 0.3),
+    paint.createPaintedMaterial(trimColor, { clayMode })
+  );
   chimney.position.set(width * 0.25, height + 1.3, depth * 0.15);
   chimney.castShadow = true;
-  paint.addIndigoOutline(chimney, 0.02, clayMode);
+  paint.addIndigoOutline(chimney, 0.03, clayMode);
   g.add(chimney);
 
+  // Windows (recessed with frames and sills)
   const frameMat = paint.createPaintedMaterial('#3B314F', { clayMode });
   const glassMat = clayMode ? paint.createPaintedMaterial('#d6d4e0', { clayMode: true }) : new THREE.MeshBasicMaterial({ color: windowColor });
   const sillMat = paint.createPaintedMaterial(trimColor, { clayMode });
@@ -224,19 +250,22 @@ export function createBeveledBuilding(opts = {}) {
       const wx = ((c + 0.5) / cols - 0.5) * (width * 0.78);
       const wy = 1.8 + r * ((height - 2.6) / Math.max(1, rows));
       const wz = depth * 0.5 + 0.025;
+
       const frame = new THREE.Mesh(new THREE.BoxGeometry(0.72, 1.0, 0.1), frameMat);
       frame.position.set(wx, wy, wz);
       g.add(frame);
+
       const pane = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.84, 0.11), glassMat);
       pane.position.set(wx, wy, wz + 0.015);
       g.add(pane);
+
       const sill = new THREE.Mesh(new THREE.BoxGeometry(0.84, 0.12, 0.2), sillMat);
       sill.position.set(wx, wy - 0.55, wz + 0.06);
       g.add(sill);
     }
   }
 
-  // Front door (architectural depth, not a flat decal)
+  // Front door (real depth)
   const door = new THREE.Mesh(new THREE.BoxGeometry(0.95, 1.9, 0.14), paint.createPaintedMaterial(doorColor, { clayMode }));
   door.position.set(0, 0.95, depth * 0.5 + 0.08);
   door.castShadow = true;
@@ -246,19 +275,28 @@ export function createBeveledBuilding(opts = {}) {
   doorTrim.position.set(0, 0.95, depth * 0.5 + 0.11);
   g.add(doorTrim);
 
+  // Door step
+  const step = new THREE.Mesh(
+    new THREE.BoxGeometry(1.2, 0.15, 0.4),
+    paint.createPaintedMaterial(trimColor, { clayMode })
+  );
+  step.position.set(0, 0.075, depth * 0.5 + 0.15);
+  step.castShadow = true;
+  paint.addIndigoOutline(step, 0.02, clayMode);
+  g.add(step);
+
+  g.userData.building = { width, height, depth };
   return g;
 }
 
-/* ------------------------------------------------------------------ */
-/* createVehicle — boat / raft / cart with attachment points          */
-/* ------------------------------------------------------------------ */
+// -----------------------------------------------------------------------------
+// createVehicle — boat/raft/cart with attachment points and interior
+// -----------------------------------------------------------------------------
 export function createVehicle(opts = {}) {
   const {
-    kind = 'boat',       // boat | raft | cart
-    color = '#8F5E3B', trimColor = '#6B4226', accent = '#F4C430',
-    length = 4.6, width = 1.8, height = 1.1,
-    seed = 101,          // stable seed so rebuilds are deterministic
-    clayMode = false, paint, light,
+    kind = 'boat', color = '#8F5E3B', trimColor = '#6B4226', accent = '#F4C430',
+    length = 5.2, width = 2.0, height = 1.1,
+    seed = 101, clayMode = false, paint, light,
   } = opts;
   const rv = makeRand(seed);
 
@@ -266,7 +304,6 @@ export function createVehicle(opts = {}) {
   const g = new THREE.Group();
   const s = kind === 'raft' ? 0.85 : kind === 'cart' ? 0.9 : 1.0;
 
-  // Hull / body
   let body;
   if (kind === 'boat') {
     const shape = new THREE.Shape();
@@ -275,7 +312,9 @@ export function createVehicle(opts = {}) {
     shape.lineTo(length * 0.3 * s, width * 0.4 * s);
     shape.lineTo(-length * 0.5 * s, width * 0.5 * s);
     shape.closePath();
-    const extrude = new THREE.ExtrudeGeometry(shape, { depth: height * s, bevelEnabled: true, bevelThickness: 0.12, bevelSize: 0.08, bevelSegments: 2, curveSegments: 8 });
+    const extrude = new THREE.ExtrudeGeometry(shape, {
+      depth: height * s, bevelEnabled: true, bevelThickness: 0.12, bevelSize: 0.08, bevelSegments: 2, curveSegments: 8
+    });
     extrude.rotateX(Math.PI / 2);
     extrude.center();
     body = new THREE.Mesh(extrude, mat(color));
@@ -284,7 +323,7 @@ export function createVehicle(opts = {}) {
   } else if (kind === 'cart') {
     body = new THREE.Mesh(new THREE.BoxGeometry(length * s, height * 0.6 * s, width * s), mat(color));
     body.position.y = height * 0.55 * s;
-    // Wheels with spokes
+    // Wheels
     const wheelMat = paint.createPaintedMaterial('#3A3028', { clayMode });
     for (const zx of [-width * 0.42 * s, width * 0.42 * s]) {
       const wh = new THREE.Mesh(new THREE.CylinderGeometry(height * 0.34 * s, height * 0.34 * s, 0.42 * s, 12), wheelMat);
@@ -293,13 +332,6 @@ export function createVehicle(opts = {}) {
       wh.castShadow = true;
       paint.addIndigoOutline(wh, 0.03, clayMode);
       g.add(wh);
-      // Spokes
-      for (let sp = 0; sp < 6; sp++) {
-        const spoke = new THREE.Mesh(new THREE.BoxGeometry(0.02 * s, height * 0.32 * s, 0.02 * s), wheelMat);
-        spoke.position.set(length * 0.32 * s, height * 0.34 * s, zx);
-        spoke.rotation.z = (sp / 6) * Math.PI * 2;
-        g.add(spoke);
-      }
     }
   } else {
     body = new THREE.Mesh(new THREE.BoxGeometry(length * s, height * s, width * s), mat(color));
@@ -311,7 +343,10 @@ export function createVehicle(opts = {}) {
   g.add(body);
 
   // Trim / gunwale
-  const trim = new THREE.Mesh(new THREE.BoxGeometry(length * s + 0.12, 0.18 * s, width * s + 0.12), paint.createPaintedMaterial(trimColor, { clayMode }));
+  const trim = new THREE.Mesh(
+    new THREE.BoxGeometry(length * s + 0.12, 0.18 * s, width * s + 0.12),
+    paint.createPaintedMaterial(trimColor, { clayMode })
+  );
   trim.position.y = height * s + 0.05;
   trim.castShadow = true;
   paint.addIndigoOutline(trim, 0.02, clayMode);
@@ -329,7 +364,7 @@ export function createVehicle(opts = {}) {
     g.add(sail);
   }
 
-  // Named attachment points (local space) for parenting characters / props.
+  // Named attachment points (local space)
   const halfW = width * s * 0.45;
   const deckY = height * s + 0.02;
   g.attachmentPoints = {
@@ -342,14 +377,10 @@ export function createVehicle(opts = {}) {
     starboard_front: [halfW * 0.7, deckY, length * 0.25 * s],
   };
 
-  // Gentle float on water (pure function of t; seeded so rebuilds are identical)
   g.userData.vehicle = { kind, floatPhase: rv() * 6 };
 
   return {
-    group: g,
-    body,
-    mast,
-    sail,
+    group: g, body, mast, sail,
     update(t) {
       const float = Math.sin(t * 1.1 + g.userData.vehicle.floatPhase) * 0.18;
       const pitch = Math.sin(t * 0.9 + g.userData.vehicle.floatPhase) * 0.035;
@@ -362,9 +393,9 @@ export function createVehicle(opts = {}) {
   };
 }
 
-/* ------------------------------------------------------------------ */
-/* createFurniture — crate / barrel / bench / table                   */
-/* ------------------------------------------------------------------ */
+// -----------------------------------------------------------------------------
+// createFurniture — crate, barrel, bench, table
+// -----------------------------------------------------------------------------
 export function createFurniture(opts = {}) {
   const {
     kind = 'crate', x = 0, y = 0, z = 0, color = '#8F5E3B', accent = '#6B4226',
@@ -373,19 +404,18 @@ export function createFurniture(opts = {}) {
   const mat = (c) => paint.createPaintedMaterial(c, { clayMode });
   const g = new THREE.Group();
   const s = 1.0;
+
   if (kind === 'crate') {
     const body = new THREE.Mesh(new THREE.BoxGeometry(1.0 * s, 1.0 * s, 1.0 * s), mat(color));
     body.position.y = 0.5 * s;
     body.castShadow = true;
     paint.addIndigoOutline(body, 0.03, clayMode);
     g.add(body);
-    // Slats on each face
     for (const yy of [0.35 * s, 0.65 * s]) {
       const slat = new THREE.Mesh(new THREE.BoxGeometry(1.02 * s, 0.06 * s, 1.02 * s), mat(accent));
       slat.position.set(0, yy, 0.51 * s);
       g.add(slat);
     }
-    // Corner reinforcements
     for (const cx of [-0.48, 0.48]) {
       for (const cz of [-0.48, 0.48]) {
         const post = new THREE.Mesh(new THREE.BoxGeometry(0.06 * s, 1.0 * s, 0.06 * s), mat(accent));
@@ -405,14 +435,6 @@ export function createFurniture(opts = {}) {
       ring.position.y = ry;
       g.add(ring);
     }
-    // End caps
-    const capMat = paint.createPaintedMaterial(accent, { clayMode });
-    const endCap = new THREE.Mesh(new THREE.CylinderGeometry(0.51 * s, 0.51 * s, 0.04 * s, 16), capMat);
-    endCap.position.set(0, 0, 0.43 * s);
-    g.add(endCap);
-    const endCap2 = endCap.clone();
-    endCap2.position.set(0, 0.85 * s, 0.43 * s);
-    g.add(endCap2);
   } else if (kind === 'bench') {
     const seat = new THREE.Mesh(new THREE.BoxGeometry(1.6 * s, 0.12 * s, 0.5 * s), mat(color));
     seat.position.y = 0.45 * s;
@@ -447,76 +469,14 @@ export function createFurniture(opts = {}) {
       }
     }
   }
+
   g.position.set(x, y, z);
   return g;
 }
 
-/* ------------------------------------------------------------------ */
-/* createCampfire — animated fire with glow and embers                */
-/* ------------------------------------------------------------------ */
-export function createCampfire(opts = {}) {
-  const { x = 0, y = 0, z = 0, color = '#FFC430', glowColor = '#FF8C00', clayMode = false, paint } = opts;
-  const g = new THREE.Group();
-  g.position.set(x, y, z);
-
-  // Logs at base
-  const logMat = paint.createPaintedMaterial('#4A3428', { clayMode });
-  for (let i = 0; i < 3; i++) {
-    const log = new THREE.Mesh(new THREE.CylinderGeometry(0.15, 0.12, 0.5, 8), logMat);
-    log.position.set((i - 1) * 0.25, 0.25, 0);
-    log.rotation.z = (i * 0.3) % Math.PI;
-    log.castShadow = true;
-    paint.addIndigoOutline(log, 0.03, clayMode);
-    g.add(log);
-  }
-
-  // Fire glow sprite
-  let fire = null;
-  if (!clayMode) {
-    fire = createBloomHalo(color, 1.4, 0.85);
-    fire.position.y = 0.8;
-    g.add(fire);
-    g.userData.fire = fire;
-  }
-
-  // Embers rising — store base positions, compute fresh each frame (deterministic)
-  const emberBase = new Float32Array(20 * 3);
-  const emberRand = makeRand(4242);
-  for (let i = 0; i < 20; i++) {
-    emberBase[i * 3] = (emberRand() - 0.5) * 0.6;
-    emberBase[i * 3 + 1] = emberRand() * 1.2;
-    emberBase[i * 3 + 2] = (emberRand() - 0.5) * 0.6;
-  }
-  const embers = createSoftParticles(emberBase, { color: '#FFE066', size: 0.14, opacity: 0.9 });
-  g.add(embers);
-  g.userData.embers = embers;
-  g.userData.emberBase = emberBase;
-
-  return {
-    group: g,
-    update(t) {
-      if (g.userData.fire) {
-        g.userData.fire.position.y = 0.8 + Math.sin(t * 8) * 0.15;
-        g.userData.fire.scale.setScalar(1 + Math.sin(t * 5) * 0.15);
-      }
-      if (g.userData.emberBase) {
-        // Animate embers rising — compute fresh positions each frame (deterministic in t)
-        const positions = g.userData.embers.geometry.attributes.position.array;
-        const base = g.userData.emberBase;
-        for (let i = 0; i < 20; i++) {
-          positions[i * 3] = base[i * 3] + Math.sin(t * 2 + i) * 0.08;
-          positions[i * 3 + 1] = (base[i * 3 + 1] + t * 0.5) % 1.6;
-          positions[i * 3 + 2] = base[i * 3 + 2] + Math.cos(t * 1.7 + i) * 0.06;
-        }
-        g.userData.embers.geometry.attributes.position.needsUpdate = true;
-      }
-    },
-  };
-}
-
-/* ------------------------------------------------------------------ */
-/* createDoor — door slab + frame (animate via door.open(u))          */
-/* ------------------------------------------------------------------ */
+// -----------------------------------------------------------------------------
+// createDoor — door slab + frame + step
+// -----------------------------------------------------------------------------
 export function createDoor(opts = {}) {
   const { x = 0, y = 0, z = 0, width = 1.0, height = 2.0, color = '#4A3428', frameColor = '#C99663', clayMode = false, paint } = opts;
   const g = new THREE.Group();
@@ -531,8 +491,8 @@ export function createDoor(opts = {}) {
   door.castShadow = true;
   paint.addIndigoOutline(door, 0.025, clayMode);
   g.add(door);
-  const knob = new THREE.Mesh(new THREE.SphereGeometry(0.04, 8, 8), paint.createPaintedMaterial('#B8860B', { clayMode }));
-  knob.position.set(width * 0.5 - 0.12, height * 0.45, width * 0.5 + 0.16);
+  const knob = new THREE.Mesh(new THREE.SphereGeometry(0.03, 8, 8), paint.createPaintedMaterial('#B8860B', { clayMode }));
+  knob.position.set(width * 0.5 - 0.1, height * 0.45, width * 0.5 + 0.11);
   g.add(knob);
   g.doorMesh = door;
   g.doorWidth = width;
@@ -545,9 +505,9 @@ export function createDoor(opts = {}) {
   return g;
 }
 
-/* ------------------------------------------------------------------ */
-/* createVent / createPipes / createLadder — industrial set dressing   */
-/* ------------------------------------------------------------------ */
+// -----------------------------------------------------------------------------
+// createVent / createPipes / createLadder
+// -----------------------------------------------------------------------------
 export function createVent(opts = {}) {
   const { x = 0, y = 0, z = 0, w = 1.0, h = 0.6, color = '#6B4226', clayMode = false, paint } = opts;
   const g = new THREE.Group();
@@ -605,9 +565,67 @@ export function createLadder(opts = {}) {
   return g;
 }
 
-/* ------------------------------------------------------------------ */
-/* createFlashlight — handheld flashlight prop                        */
-/* ------------------------------------------------------------------ */
+// -----------------------------------------------------------------------------
+// createCampfire — animated fire with glow and embers
+// -----------------------------------------------------------------------------
+export function createCampfire(opts = {}) {
+  const { x = 0, y = 0, z = 0, color = '#FFC430', glowColor = '#FF8C00', clayMode = false, paint } = opts;
+  const g = new THREE.Group();
+  g.position.set(x, y, z);
+
+  const logMat = paint.createPaintedMaterial('#4A3428', { clayMode });
+  for (let i = 0; i < 3; i++) {
+    const log = new THREE.Mesh(new THREE.CylinderGeometry(0.15, 0.12, 0.5, 8), logMat);
+    log.position.set((i - 1) * 0.25, 0.25, 0);
+    log.rotation.z = (i * 0.3) % Math.PI;
+    log.castShadow = true;
+    paint.addIndigoOutline(log, 0.03, clayMode);
+    g.add(log);
+  }
+
+  if (!clayMode) {
+    const fire = createBloomHalo(color, 1.4, 0.85);
+    fire.position.y = 0.8;
+    g.add(fire);
+    g.userData.fire = fire;
+  }
+
+  const emberBase = new Float32Array(20 * 3);
+  const emberRand = makeRand(4242);
+  for (let i = 0; i < 20; i++) {
+    emberBase[i * 3] = (emberRand() - 0.5) * 0.6;
+    emberBase[i * 3 + 1] = emberRand() * 1.2;
+    emberBase[i * 3 + 2] = (emberRand() - 0.5) * 0.6;
+  }
+  const embers = createSoftParticles(emberBase, { color: '#FFE066', size: 0.14, opacity: 0.9 });
+  g.add(embers);
+  g.userData.embers = embers;
+  g.userData.emberBase = emberBase;
+
+  return {
+    group: g,
+    update(t) {
+      if (g.userData.fire) {
+        g.userData.fire.position.y = 0.8 + Math.sin(t * 8) * 0.15;
+        g.userData.fire.scale.setScalar(1 + Math.sin(t * 5) * 0.15);
+      }
+      if (g.userData.embers) {
+        const positions = g.userData.embers.geometry.attributes.position.array;
+        const base = g.userData.emberBase;
+        for (let i = 0; i < 20; i++) {
+          positions[i * 3] = base[i * 3] + Math.sin(t * 2 + i) * 0.08;
+          positions[i * 3 + 1] = (base[i * 3 + 1] + t * 0.5) % 1.6;
+          positions[i * 3 + 2] = base[i * 3 + 2] + Math.cos(t * 1.7 + i) * 0.06;
+        }
+        g.userData.embers.geometry.attributes.position.needsUpdate = true;
+      }
+    },
+  };
+}
+
+// -----------------------------------------------------------------------------
+// createFlashlight — handheld flashlight with beam attachment point
+// -----------------------------------------------------------------------------
 export function createFlashlight(opts = {}) {
   const { color = '#495057', lensColor = '#FFE066', clayMode = false, paint } = opts;
   const g = new THREE.Group();
@@ -624,14 +642,13 @@ export function createFlashlight(opts = {}) {
   const lens = new THREE.Mesh(new THREE.CylinderGeometry(0.13, 0.13, 0.04, 10), paint.createPaintedMaterial(lensColor, { clayMode }));
   lens.position.z = -0.72;
   g.add(lens);
-  // Local forward is -Z; beam attaches at lens position pointing -Z.
   g.userData.flashlight = { lensOffset: new THREE.Vector3(0, 0, -0.72), forward: new THREE.Vector3(0, 0, -1) };
   return g;
 }
 
-/* ------------------------------------------------------------------ */
-/* createCloudBank — soft overlapping clouds                          */
-/* ------------------------------------------------------------------ */
+// -----------------------------------------------------------------------------
+// createCloudBank — soft overlapping clouds
+// -----------------------------------------------------------------------------
 export function createCloudBank(opts = {}) {
   const { color = '#FFF5E8', count = 7, y = 9, z = -20, clayMode = false, paint } = opts;
   const group = new THREE.Group();
@@ -665,9 +682,9 @@ export function createCloudBank(opts = {}) {
   };
 }
 
-/* ------------------------------------------------------------------ */
-/* createSmokePlume — rising expanding smoke / steam / dust           */
-/* ------------------------------------------------------------------ */
+// -----------------------------------------------------------------------------
+// createSmokePlume — rising expanding smoke/steam/dust
+// -----------------------------------------------------------------------------
 export function createSmokePlume(opts = {}) {
   const { x = 0, y = 0.5, z = 0, color = '#D9D2C5', count = 8, scale = 1.0, clayMode = false, paint } = opts;
   const group = new THREE.Group();
@@ -694,9 +711,9 @@ export function createSmokePlume(opts = {}) {
   };
 }
 
-/* ------------------------------------------------------------------ */
-/* createRivetedTank                                                  */
-/* ------------------------------------------------------------------ */
+// -----------------------------------------------------------------------------
+// createRivetedTank
+// -----------------------------------------------------------------------------
 export function createRivetedTank(opts = {}) {
   const { radius = 2.8, height = 7.4, color = '#6C737E', ringColor = '#464C54', clayMode = false, paint } = opts;
   const g = new THREE.Group();
@@ -720,9 +737,9 @@ export function createRivetedTank(opts = {}) {
   return g;
 }
 
-/* ------------------------------------------------------------------ */
-/* createStreetLamp                                                   */
-/* ------------------------------------------------------------------ */
+// -----------------------------------------------------------------------------
+// createStreetLamp
+// -----------------------------------------------------------------------------
 export function createStreetLamp(opts = {}) {
   const { x = 0, z = 0, height = 3.2, glowColor = '#FFD479', clayMode = false, paint, light } = opts;
   const g = new THREE.Group();
@@ -753,9 +770,9 @@ export function createStreetLamp(opts = {}) {
   return g;
 }
 
-/* ------------------------------------------------------------------ */
-/* createFogLayer — horizontal atmosphere                             */
-/* ------------------------------------------------------------------ */
+// -----------------------------------------------------------------------------
+// createFogLayer
+// -----------------------------------------------------------------------------
 export function createFogLayer(opts = {}) {
   const { y = 0.45, color = '#2A1F4D', opacity = 0.35, width = 120, clayMode = false, paint } = opts;
   const g = new THREE.Group();
@@ -767,8 +784,7 @@ export function createFogLayer(opts = {}) {
   plane.position.y = y;
   g.add(plane);
   return {
-    group: g,
-    mesh: plane,
+    group: g, mesh: plane,
     update(t) {
       plane.material.opacity = opacity + Math.sin(t * 1.2) * 0.05;
     },

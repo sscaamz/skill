@@ -2,15 +2,15 @@
 <html lang="en">
 <head>
   <meta charset="utf-8" />
-  <title>rick-style-short (v6) — Story-Driven Animated Scene Engine</title>
+  <title>rick-style-short (v7) — Story-Driven Animated Scene Engine</title>
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; }
     html, body { width: 100%; height: 100%; overflow: hidden; background: #1B1530; }
     #stage { position: relative; overflow: hidden; }
     #stage canvas { display: block; width: 100%; height: 100%; }
     #crossfade {
-      position: absolute; inset: 0; pointer-events: none; z-index: 5;
-      background: #1B1530; opacity: 0; transition: opacity 0.35s ease;
+      position: absolute; inset: 0; pointer-events: none; z-index: 50;
+      background: #1B1530; opacity: 0; transition: opacity 0.4s ease;
     }
   </style>
   <script type="importmap">
@@ -19,14 +19,18 @@
 </head>
 <body>
   <div id="stage"></div>
+  <canvas id="crossfade"></canvas>
   <script type="module">
     import * as THREE from 'three';
     import * as paint from './layers/paint.js';
     import * as light from './layers/light.js';
     import * as shapes from './layers/shapes.js';
     import { buildDioramaWorld } from './layers/world.js';
-    import { VinylCardCharacter, PropSprite } from './layers/characters.js';
-    import { StorybookCameraRig, CameraMove, applyCameraMove, cameraShake } from './layers/camera.js';
+    import {
+      makeCharacter3D, applyPose3D, setState3D, getEffectiveConfig3D,
+      handWorldPos3D, makeProp3D, computePose3D,
+    } from './layers/characters.js';
+    import { StorybookCameraRig, CameraMove, applyCameraMove, cameraShake, CrossfadeManager } from './layers/camera.js';
     import { applyColorGrade, createCaptions } from './layers/color.js';
 
     const params = new URLSearchParams(window.location.search);
@@ -34,6 +38,7 @@
     const clayMode = mode === 'clay';
     const w = parseInt(params.get('w') || '720', 10);
     const h = parseInt(params.get('h') || '1280', 10);
+    const FPS = 24;
 
     const stage = document.getElementById('stage');
     stage.style.width = `${w}px`;
@@ -50,6 +55,10 @@
     const scene = new THREE.Scene();
     const camera = new THREE.PerspectiveCamera(44, w / h, 0.1, 200);
 
+    // Crossfade manager
+    const crossfade = new CrossfadeManager(stage);
+    crossfade.resize(w, h);
+
     let story = null;
     let shots = [];
     let activeShotIdx = -1;
@@ -59,51 +68,29 @@
     let activeCamMove = null;
     let capLayer = null;
     const moduleCache = new Map();
-    // ------------------------------------------------------------------
-    // Prop hand-off system: props arc from hand A → hand B along a clean arc.
-    // ------------------------------------------------------------------
-    const transits = []; // { sprite, fromChar, fromSide, toChar, toSide, t0, t1, arcHeight, color, item }
 
-    function startTransit({ item, fromChar, fromSide = 1, toChar, toSide = 1, t0, t1, arcHeight = 1.4, color }) {
-      if (t1 <= t0) return;
-      const sprite = new PropSprite({ item, size: 1.1, color });
-      sprite.update(t0);
-      scene.add(sprite.sprite);
-      transits.push({ sprite, fromChar, fromSide, toChar, toSide, t0, t1, arcHeight, color, item });
-    }
+    // Prop hand-off system (3D props moving between hands)
+    const transits = [];
 
-    function updateTransits(t) {
-      for (const tr of transits) {
-        const u = clamp((t - tr.t0) / (tr.t1 - tr.t0), 0, 1);
-        const eu = Math.sin(u * Math.PI); // arc hump
-        const p0 = tr.fromChar ? tr.fromChar.handWorldPos(tr.fromSide) : new THREE.Vector3(0, 0, 0);
-        const p1 = tr.toChar ? tr.toChar.handWorldPos(tr.toSide) : new THREE.Vector3(0, 0, 0);
-        const pos = new THREE.Vector3().lerpVectors(p0, p1, u);
-        pos.y += eu * tr.arcHeight;
-        tr.sprite.sprite.position.copy(pos);
-        tr.sprite.update(t);
-        tr.sprite.sprite.visible = t >= tr.t0 && t <= tr.t1;
-      }
-    }
-
-    // ------------------------------------------------------------------
-    // Helpers
-    // ------------------------------------------------------------------
     function clamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
 
-    function makeCharacter(cfg = {}, idx = 0) {
-      const ch = new VinylCardCharacter({ ...cfg, phaseOffset: cfg.phaseOffset ?? idx * 1.7 });
-      if (cfg.pos) ch.group.position.set(...cfg.pos);
-      scene.add(ch.group);
+    // ------------------------------------------------------------------
+    // Character creation (3D)
+    // ------------------------------------------------------------------
+    function makeCharacter3DWrapper(cfg = {}, idx = 0) {
+      const ch = makeCharacter3D({
+        ...cfg,
+        phaseOffset: cfg.phaseOffset ?? idx * 1.7,
+      });
+      if (cfg.pos) ch.position.set(...cfg.pos);
+      scene.add(ch);
       activeChars.push(ch);
       return ch;
     }
 
-    /**
-     * attachToParent — lock `child` to `parent`'s local offset every frame.
-     * Use for characters/props riding boats, carts, platforms, elevators, trains.
-     * opts.inheritRotation (default false) also copies parent rotation.
-     */
+    // ------------------------------------------------------------------
+    // Helpers exposed to scene modules
+    // ------------------------------------------------------------------
     function attachToParent(child, parent, localOffset = [0, 0, 0], opts = {}) {
       const offset = new THREE.Vector3(...localOffset);
       return {
@@ -118,10 +105,6 @@
       };
     }
 
-    /**
-     * attachLightBeam — lock a bloom cone to a flashlight/lamp/spotlight.
-     * See light.attachLightBeam. Returns { group, update(t) }.
-     */
     function attachLightBeam(sourceObj, targetOrDir, opts = {}) {
       const beam = light.attachLightBeam(sourceObj, targetOrDir, opts);
       scene.add(beam.group);
@@ -131,33 +114,52 @@
       };
     }
 
-    /**
-     * groundAtY — snap an object's contact point to a world Y so feet / props
-     * never float or sink. contactY is the object's local contact height.
-     */
     function groundAtY(object, groundY, contactY = 0) {
       if (!object || !object.isObject3D) return;
       object.position.y = groundY - contactY;
     }
 
-    /**
-     * snapToGround — alias for groundAtY.
-     */
     function snapToGround(object, groundY, contactY = 0) {
       groundAtY(object, groundY, contactY);
     }
 
-    /**
-     * releaseHeldItem / captureHeldItem — hand-off helpers so a prop is never
-     * drawn in two hands at once.
-     */
     function releaseHeldItem(char, t = 0) {
-      if (char && char.setState) char.setState({ heldItem: null }, t);
-    }
-    function captureHeldItem(char, item, t = 0) {
-      if (char && char.setState) char.setState({ heldItem: item }, t);
+      if (char && char.userData && char.userData.config) {
+        setState3D(char, { heldItem: null, heldItemColor: null }, t);
+      }
     }
 
+    function captureHeldItem(char, item, color, t = 0) {
+      if (char && char.userData && char.userData.config) {
+        setState3D(char, { heldItem: item, heldItemColor: color }, t);
+      }
+    }
+
+    // Prop hand-off (3D sprite moving between hands)
+    function startTransit({ item, fromChar, fromSide = 1, toChar, toSide = 1, t0, t1, arcHeight = 1.4, color }) {
+      if (t1 <= t0) return;
+      const sprite = makeProp3D(item, color);
+      sprite.position.copy(handWorldPos3D(fromChar, fromSide));
+      scene.add(sprite);
+      transits.push({ sprite, fromChar, fromSide, toChar, toSide, t0, t1, arcHeight, color, item });
+    }
+
+    function updateTransits(t) {
+      for (const tr of transits) {
+        const u = clamp((t - tr.t0) / (tr.t1 - tr.t0), 0, 1);
+        const eu = Math.sin(u * Math.PI);
+        const p0 = tr.fromChar ? handWorldPos3D(tr.fromChar, tr.fromSide) : new THREE.Vector3(0, 0, 0);
+        const p1 = tr.toChar ? handWorldPos3D(tr.toChar, tr.toSide) : new THREE.Vector3(0, 0, 0);
+        const pos = new THREE.Vector3().lerpVectors(p0, p1, u);
+        pos.y += eu * tr.arcHeight;
+        tr.sprite.position.copy(pos);
+        tr.sprite.visible = t >= tr.t0 && t <= tr.t1;
+      }
+    }
+
+    // ------------------------------------------------------------------
+    // Shot management
+    // ------------------------------------------------------------------
     function buildShotList(data) {
       if (Array.isArray(data.shots) && data.shots.length > 0) return data.shots;
       return [{
@@ -174,7 +176,7 @@
 
     async function preloadShotModules(list) {
       for (const sh of list) {
-        if (sh.sceneModule && !moduleCache.has(sh.sceneModule)) {
+        if (sh.sceneModule && typeof sh.sceneModule === 'string' && !moduleCache.has(sh.sceneModule)) {
           const mod = await import(sh.sceneModule);
           moduleCache.set(sh.sceneModule, mod);
         }
@@ -182,12 +184,8 @@
     }
 
     /**
-     * State precedence (deterministic, evaluated at t):
-     *   shot.states   -> shot-level defaults (whole shot)
-     *   beat.states   -> beat-level overrides (only inside [beat.start, beat.end])
-     * Latest matching beat wins; changes are handed to characters via setState(..., t)
-     * which blends pose-to-pose smoothly. Clean reset happens on every shot change
-     * because activateShot rebuilds characters.
+     * State precedence: shot defaults -> beat overrides evaluated at t.
+     * Applied to 3D characters via setState3D.
      */
     function findActiveBeat(t) {
       if (!Array.isArray(story.beats)) return null;
@@ -208,9 +206,9 @@
       if (!target || Object.keys(target).length === 0) return;
       const names = Object.keys(target);
       for (const ch of activeChars) {
-        const name = ch.config.name;
-        if (names.includes(name)) {
-          ch.setState(target[name], t);
+        const name = ch.userData.config ? ch.userData.config.name : null;
+        if (name && names.includes(name)) {
+          setState3D(ch, target[name], t);
         }
       }
     }
@@ -226,39 +224,43 @@
 
     function activateShot(idx) {
       if (!story || idx === activeShotIdx) return;
+      if (idx > 0) crossfade.start(performance.now() / 1000);
+
       activeShotIdx = idx;
       const sh = shots[idx];
 
-      while (scene.children.length > 0) scene.remove(scene.children[0]);
+      // Clear scene (keep camera)
+      while (scene.children.length > 0) {
+        const child = scene.children[0];
+        if (child === camera) continue;
+        scene.remove(child);
+      }
       activeChars = [];
       activeBuilt = null;
       transits.length = 0;
-      activeCamMove = null;
 
+      // Lighting
       light.applyLighting(scene, sh.mood || story.mood || 'warm_day', {
         clayMode,
         shadowSize: mode === 'final' ? 1024 : 512,
       });
 
+      // Ground plane (always present)
+      const ground = shapes.createGroundPlane({
+        size: 80, color: '#4D8F59', accent: '#366E43', pop: '#87C96B',
+        kind: 'grass', clayMode, paint,
+      });
+      scene.add(ground.group);
+
+      // Build scene module or fallback diorama
       if (sh.sceneModule && moduleCache.has(sh.sceneModule)) {
         const mod = moduleCache.get(sh.sceneModule);
         activeBuilt = mod.buildScene({
-          THREE,
-          scene,
-          paint,
-          light,
-          shapes,
-          makeCharacter,
-          attachToParent,
-          attachLightBeam,
-          groundAtY,
-          snapToGround,
-          startTransit,
-          releaseHeldItem,
-          captureHeldItem,
-          shot: sh,
-          story,
-          clayMode,
+          THREE, scene, paint, light, shapes,
+          makeCharacter: makeCharacter3DWrapper,
+          attachToParent, attachLightBeam, groundAtY, snapToGround,
+          startTransit, releaseHeldItem, captureHeldItem, setState3D,
+          shot: sh, story, clayMode,
         });
       } else {
         const wObj = buildDioramaWorld(scene, {
@@ -267,14 +269,13 @@
           seed: sh.seed ?? story.seed ?? (77 + idx * 13),
           signText: sh.signText !== undefined ? sh.signText : (story.signText || null),
         });
-        (sh.characters || story.characters || []).forEach((c, i) => makeCharacter(c, i));
+        (sh.characters || story.characters || []).forEach((c, i) => makeCharacter3DWrapper(c, i));
         activeBuilt = { update(t) { wObj.update(t); } };
       }
 
-      // Camera setup: prefer CameraMove, fall back to StorybookCameraRig
+      // Camera setup
       if (sh.cameraMove) {
         activeCamMove = new CameraMove(sh.cameraMove);
-        // Position camera at start of move
         const first = activeCamMove.sample(0);
         camera.position.set(...first.pos);
         camera.lookAt(first.tgt[0], first.tgt[1], first.tgt[2]);
@@ -282,13 +283,16 @@
         camera.updateProjectionMatrix();
       } else {
         activeRig = new StorybookCameraRig(camera, sh.cameraKeyframes || story.cameraKeyframes || [], {
-          sway: mode === 'still' ? 0 : 0.022,
+          sway: mode === 'still' ? 0 : 0.015,
         });
       }
 
       if (!clayMode) {
         applyColorGrade(stage, { ...(story.colorGrade || {}), ...(sh.colorGrade || {}) });
       }
+
+      // End crossfade
+      setTimeout(() => { crossfade.active = false; crossfade.canvas.style.opacity = '0'; }, 400);
     }
 
     function findShotIndex(t) {
@@ -304,17 +308,24 @@
       story = data;
       shots = buildShotList(data);
       activeShotIdx = -1;
-      await preloadShotModules(shots);
 
       if (!capLayer && mode !== 'clay') {
         capLayer = createCaptions(stage, { fontSize: Math.round(54 * (w / 720)), yRatio: 0.72 });
       }
+
+      // Preload all scene modules
+      await preloadShotModules(shots);
+
       activateShot(0);
       window.__renderAtTime(0);
       window.__READY__ = true;
     }
 
     window.__loadStory = load;
+
+    // ------------------------------------------------------------------
+    // Main render loop — deterministic function of t
+    // ------------------------------------------------------------------
     window.__renderAtTime = (t) => {
       if (!story || shots.length === 0) return;
 
@@ -326,7 +337,7 @@
       const localT = Math.max(0, t - sStart);
       const localU = Math.max(0, Math.min(1, localT / shotDur));
 
-      // Deterministic state precedence: shot defaults -> beat overrides at t.
+      // Deterministic state precedence
       applyShotStates(t);
 
       const activeSpeaker = activeSpeakerAt(t);
@@ -338,7 +349,7 @@
 
       // Camera update
       if (activeCamMove) {
-        applyCameraMove(camera, activeCamMove, localU, localT, 0.02);
+        applyCameraMove(camera, activeCamMove, localU, localT, 0.015);
       } else if (activeRig) {
         activeRig.update(localU, localT);
       }
@@ -348,20 +359,48 @@
         activeBuilt.update(t, localT, localU, camera, isCaptionSpeaking);
       }
 
-      // Per-character lip-sync: ONLY the character actually speaking moves their mouth.
+      // Per-character update (3D)
       for (const ch of activeChars) {
-        const shouldTalk = isCaptionSpeaking && (
-          ch.config.talking === true ||
-          activeSpeaker === ch.config.name ||
-          (Array.isArray(sh.speakers) && sh.speakers.includes(ch.config.name))
-        );
-        ch.update(t, camera, shouldTalk);
+        try {
+          const effCfg = getEffectiveConfig3D(ch, t);
+          const shouldTalk = isCaptionSpeaking && (
+            effCfg.talking === true ||
+            activeSpeaker === effCfg.name ||
+            (Array.isArray(sh.speakers) && sh.speakers.includes(effCfg.name))
+          );
+
+          applyPose3D(ch, effCfg, t, shouldTalk);
+
+          // Attach held item to right hand if present
+          const hit = ch.userData.heldItemGroup;
+          if (hit && effCfg.heldItem) {
+            while (hit.children.length > 0) hit.remove(hit.children[0]);
+            const prop = makeProp3D(effCfg.heldItem, effCfg.heldItemColor);
+            hit.add(prop);
+          } else if (hit) {
+            while (hit.children.length > 0) hit.remove(hit.children[0]);
+          }
+        } catch (e) {
+          console.error('Character update error:', e.message, ch.userData.config?.name);
+        }
       }
 
-      // Prop hand-offs: arc from hand A → hand B; props lock to hands outside the window.
-      updateTransits(t);
+      // Prop hand-offs
+      try {
+        updateTransits(t);
+      } catch (e) {
+        console.error('Transit update error:', e.message);
+      }
 
+      // Crossfade overlay
+      if (crossfade.active) {
+        const age = t - (crossfade.startTime || 0);
+        crossfade.canvas.style.opacity = String(Math.max(0, 1 - age / 0.4));
+      }
+
+      // Captions
       if (capLayer && mode !== 'clay') capLayer.update(story.captions || [], t);
+
       renderer.render(scene, camera);
     };
 

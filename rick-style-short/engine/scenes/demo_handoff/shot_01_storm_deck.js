@@ -38,8 +38,8 @@ export function buildScene({ THREE, scene, paint, light, shapes, makeCharacter, 
   const captain = makeCharacter({ name: 'captain', outfit: 'sailor', pos: [0, 0, -0.4], pose: 'hold', expression: 'scared', heldItem: 'lantern', scale: 0.95 }, 0);
   const mate = makeCharacter({ name: 'mate', outfit: 'civilian', pos: [1.6, 0, -0.9], pose: 'idle', expression: 'worried', scale: 0.9 }, 1);
 
-  const lockCaptain = attachToParent(captain.group, boat.group, [0, 1.16, -0.35]);
-  const lockMate = attachToParent(mate.group, boat.group, [1.6, 1.16, -0.95]);
+  const lockCaptain = attachToParent(captain, boat.group, [0, 1.16, -0.35]);
+  const lockMate = attachToParent(mate, boat.group, [1.6, 1.16, -0.95]);
 
   return {
     update(t, localT, localU) {
@@ -50,8 +50,8 @@ export function buildScene({ THREE, scene, paint, light, shapes, makeCharacter, 
       lockCaptain.update(t);
       lockMate.update(t);
       // Feet stay glued to the deck even as the boat pitches (attachToParent handles it).
-      groundAtY(captain.group, 1.16, 0.03);
-      groundAtY(mate.group, 1.16, 0.03);
+      groundAtY(captain, 1.16, 0.03);
+      groundAtY(mate, 1.16, 0.03);
     },
   };
 }

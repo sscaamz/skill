@@ -1,35 +1,28 @@
-// Layer 03: THE CHARACTERS (v6 Final) — Deterministic Sticker Rig
+// Layer 03: THE CHARACTERS (v7 Final) — Real 3D Characters with Hands & Deterministic Animation
 //
-// Every animation, turn, expression, pose transition and prop motion is a
-// 100% pure deterministic function of `t`. Nothing accumulates frame-to-frame,
-// so render_frames.mjs may seek to arbitrary timestamps in any order and the
-// result is identical.
+// Every animation is a 100% pure deterministic function of `t`. No frame-to-frame
+// accumulation, no Math.random for motion. Safe for arbitrary timestamp seeking.
 //
-// Optimized for CPU-only SwiftShader on 2-core AMD EPYC + 8 GB RAM:
-// - Canvas-based vinyl cards (no expensive 3D skinning)
-// - All motion is pure math of `t` — no per-frame geometry rebuilds
-// - Simple two-segment limbs with grounded foot planting
+// Architecture: Each character is a THREE.Group with separate meshes:
+//   group
+//   ├── shadow (ground contact)
+//   ├── body (torso)
+//   ├── head (neck pivot)
+//   │   ├── face (mouth, eyes, eyebrows)
+//   │   └── hair/hat
+//   ├── leftUpperArm → leftLowerArm → leftHand (props attach here)
+//   ├── rightUpperArm → rightLowerArm → rightHand (props attach here)
+//   ├── leftUpperLeg → leftLowerLeg → leftFoot
+//   └── rightUpperLeg → rightLowerLeg → rightFoot
 //
-// Features:
-// - Real walk/run/march cycles with hip swing, knee bend, foot plant & roll
-// - Arm counter-swing coordinated with legs
-// - Pose-to-pose easing with anticipation, overshoot and settle
-// - Deterministic left/right paper turns with lean
-// - Per-character lip-sync: ONLY the speaking character moves their mouth
-// - Viseme mouth shapes (open, closed, rounded, teeth) synced to frame
-// - Secondary motion: scarf flutter, coat tails, head bob, hair sway
-// - Squash and stretch on movement and weight shift
-// - Proportionally scaled hand-held props locked to the hand
-// - Hand-off system: props arc from hand A → hand B (see PropSprite)
-// - 12 story-matched OUTFITS + custom color/hat overrides
+// All joint rotations are pure functions of (t, pose, expression).
 import * as THREE from 'three';
 
-const INK = '#1B1530';
+const INK = 0x1B1530;
 const FPS = 24;
 
 // -----------------------------------------------------------------------------
-// Deterministic string -> [0,1) hash (no Math.random, so renders are identical
-// across page loads and safe for arbitrary timestamp seeking).
+// Deterministic hash (no Math.random)
 // -----------------------------------------------------------------------------
 function nameHash(s) {
   let h = 0;
@@ -41,12 +34,11 @@ function nameHash(s) {
 }
 
 // -----------------------------------------------------------------------------
-// Easing (pure, deterministic)
+// Easing
 // -----------------------------------------------------------------------------
 function lerp(a, b, t) { return a + (b - a) * t; }
 function clamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
 function easeInOutCubic(t) { return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2; }
-// Anticipation + overshoot + settle for pose flips & turns.
 function easeInOutBack(t) {
   const c1 = 1.70158, c2 = c1 * 1.525;
   return t < 0.5
@@ -54,952 +46,470 @@ function easeInOutBack(t) {
     : (Math.pow(2 * t - 2, 2) * ((c2 + 1) * (t * 2 - 2) + c2) + 2) / 2;
 }
 function easeOutSine(t) { return Math.sin(t * Math.PI / 2); }
-// Anticipation ease: pull back slightly before moving forward.
-function easeAnticipate(t) {
-  return t < 0.5 ? (2 * t) * (2 * t) : 1 - Math.pow(-2 * t + 2, 2) / 2;
-}
 
 // -----------------------------------------------------------------------------
-// Discrete state keys that snap (with anticipation at blend midpoint).
+// Outfits (story-matched colors)
 // -----------------------------------------------------------------------------
-const DISCRETE = ['pose', 'expression', 'outfit', 'heldItem', 'heldItemColor', 'facing', 'talking', 'hat', 'glasses', 'mustache'];
-// Continuous keys that blend smoothly.
-const CONTINUOUS = ['lookX', 'lookY', 'lean', 'scale'];
-
 export const OUTFITS = {
-  soldier_1914: { headColor: '#FFF7EA', coatColor: '#6B6E4A', vestColor: '#4E5035', scarfColor: '#8B7355', hat: 'brodie', hatColor: '#56593C', bootColor: '#2E261E', gloveColor: '#FFF7EA' },
-  sailor:       { headColor: '#FFF8EB', coatColor: '#3A5F7D', vestColor: '#F4F1EA', scarfColor: '#E63946', hat: 'sailor_cap', hatColor: '#F4F1EA', bootColor: '#2B2420', gloveColor: '#FFF8EB' },
-  scientist:    { headColor: '#FFF8EB', coatColor: '#F1F3F5', vestColor: '#495057', scarfColor: '#339AF0', hat: 'none', glasses: true, hairColor: '#ADB5BD', bootColor: '#2B252E', gloveColor: '#FFF8EB' },
-  pilot:        { headColor: '#FFF5E6', coatColor: '#7A4B2A', vestColor: '#E9DCC9', scarfColor: '#F4F1EA', hat: 'aviator', hatColor: '#5A351D', bootColor: '#332117', gloveColor: '#5A351D' },
-  detective:    { headColor: '#FFF6E8', coatColor: '#C9A66B', vestColor: '#3D3B48', scarfColor: null, hat: 'fedora', hatColor: '#4A4036', bootColor: '#2A221C', gloveColor: '#FFF6E8' },
-  chef:         { headColor: '#FFF7EB', coatColor: '#FFFFFF', vestColor: '#E03131', scarfColor: '#1971C2', hat: 'chef', hatColor: '#FFFFFF', mustache: true, hairColor: '#2B2118', bootColor: '#2B252E', gloveColor: '#FFF7EB' },
-  king:         { headColor: '#FFF8EB', coatColor: '#9B1C31', vestColor: '#F59F00', scarfColor: '#FFF3BF', hat: 'crown', hatColor: '#FFCA28', bootColor: '#3E1C24', gloveColor: '#FFF8EB' },
-  explorer:     { headColor: '#FFEFE0', coatColor: '#B88E56', vestColor: '#6D4C2F', scarfColor: '#D9480F', hat: 'pith', hatColor: '#D4B483', bootColor: '#4A311D', gloveColor: '#FFEFE0' },
-  worker:       { headColor: '#FFF6E8', coatColor: '#2B6CB0', vestColor: '#E8833A', scarfColor: null, hat: 'hardhat', hatColor: '#FFCA28', bootColor: '#3A2C22', gloveColor: '#8C6239' },
-  astronaut:    { headColor: '#FFF8EB', coatColor: '#E9ECEF', vestColor: '#E05A47', scarfColor: '#3B4252', hat: 'visor', hatColor: '#4EA8DE', bootColor: '#495057', gloveColor: '#E9ECEF' },
-  medic:        { headColor: '#FFF8EB', coatColor: '#F8F9FA', vestColor: '#D64545', scarfColor: '#2B8A3E', hat: 'cap', hatColor: '#F8F9FA', bootColor: '#343A40', gloveColor: '#E7F5FF' },
-  civilian:     { headColor: '#FFF8EB', coatColor: '#2A9D8F', vestColor: '#E9C46A', scarfColor: null, hat: 'beanie', hatColor: '#E76F51', bootColor: '#264653', gloveColor: '#FFF8EB' },
+  soldier_1914: { head: 0xFFF7EA, coat: 0x6B6E4A, vest: 0x4E5035, scarf: 0x8B7355, boot: 0x2E261E, glove: 0xFFF7EA, hat: 'brodie',  hatColor: 0x56593C },
+  sailor:       { head: 0xFFF8EB, coat: 0x3A5F7D, vest: 0xF4F1EA, scarf: 0xE63946, boot: 0x2B2420, glove: 0xFFF8EB, hat: 'sailor_cap', hatColor: 0xF4F1EA },
+  scientist:    { head: 0xFFF8EB, coat: 0xF1F3F5, vest: 0x495057, scarf: 0x339AF0, boot: 0x2B252E, glove: 0xFFF8EB, hat: 'none',   hatColor: 0xFFFFFF, glasses: true },
+  pilot:        { head: 0xFFF5E6, coat: 0x7A4B2A, vest: 0xE9DCC9, scarf: 0xF4F1EA, boot: 0x332117, glove: 0x5A351D, hat: 'aviator', hatColor: 0x5A351D },
+  detective:    { head: 0xFFF6E8, coat: 0xC9A66B, vest: 0x3D3B48, scarf: null,     boot: 0x2A221C, glove: 0xFFF6E8, hat: 'fedora', hatColor: 0x4A4036 },
+  chef:         { head: 0xFFF7EB, coat: 0xFFFFFF, vest: 0xE03131, scarf: 0x1971C2, boot: 0x2B252E, glove: 0xFFF7EB, hat: 'chef',   hatColor: 0xFFFFFF, mustache: true },
+  king:         { head: 0xFFF8EB, coat: 0x9B1C31, vest: 0xF59F00, scarf: 0xFFF3BF, boot: 0x3E1C24, glove: 0xFFF8EB, hat: 'crown',  hatColor: 0xFFCA28 },
+  explorer:     { head: 0xFFEFE0, coat: 0xB88E56, vest: 0x6D4C2F, scarf: 0xD9480F, boot: 0x4A311D, glove: 0xFFEFE0, hat: 'pith',   hatColor: 0xD4B483 },
+  worker:       { head: 0xFFF6E8, coat: 0x2B6CB0, vest: 0xE8833A, scarf: null,     boot: 0x3A2C22, glove: 0x8C6239, hat: 'hardhat',hatColor: 0xFFCA28 },
+  astronaut:    { head: 0xFFF8EB, coat: 0xE9ECEF, vest: 0xE05A47, scarf: 0x3B4252, boot: 0x495057, glove: 0xE9ECEF, hat: 'visor',  hatColor: 0x4EA8DE },
+  medic:        { head: 0xFFF8EB, coat: 0xF8F9FA, vest: 0xD64545, scarf: 0x2B8A3E, boot: 0x343A40, glove: 0xE7F5FF, hat: 'cap',    hatColor: 0xF8F9FA },
+  civilian:     { head: 0xFFF8EB, coat: 0x2A9D8F, vest: 0xE9C46A, scarf: null,     boot: 0x264653, glove: 0xFFF8EB, hat: 'beanie', hatColor: 0xE76F51 },
 };
 
-let _shadowTexCache = null;
-function getSoftShadowTexture() {
-  if (_shadowTexCache) return _shadowTexCache;
-  const c = document.createElement('canvas');
-  c.width = 64; c.height = 64;
-  const ctx = c.getContext('2d');
-  const g = ctx.createRadialGradient(32, 32, 2, 32, 32, 30);
-  g.addColorStop(0.0, 'rgba(30, 22, 54, 0.50)');
-  g.addColorStop(0.55, 'rgba(30, 22, 54, 0.22)');
-  g.addColorStop(1.0, 'rgba(30, 22, 54, 0.0)');
-  ctx.fillStyle = g;
-  ctx.fillRect(0, 0, 64, 64);
-  const tex = new THREE.CanvasTexture(c);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  _shadowTexCache = tex;
-  return tex;
+// -----------------------------------------------------------------------------
+// Ink outline helper (backface scaled mesh)
+// -----------------------------------------------------------------------------
+function addOutline(mesh, thickness = 0.02, color = INK) {
+  const outlineMat = new THREE.MeshBasicMaterial({ color, side: THREE.BackSide, transparent: true, opacity: 0.95 });
+  const outline = new THREE.Mesh(mesh.geometry, outlineMat);
+  outline.scale.setScalar(1 + thickness);
+  outline.renderOrder = 1;
+  mesh.add(outline);
+  return outline;
 }
 
 // -----------------------------------------------------------------------------
-// Head outline helper
+// Face mesh: mouth, eyes, eyebrows drawn on a canvas texture mapped to head front
 // -----------------------------------------------------------------------------
-export function traceHead(ctx, rx, ry) {
-  ctx.beginPath();
-  ctx.ellipse(0, 0, rx, ry, 0, 0, Math.PI * 2);
-}
-
-// -----------------------------------------------------------------------------
-// Proportionally scaled, recognizable hand-held prop drawn centered at (0,0).
-// Callers translate to the hand position first.
-// -----------------------------------------------------------------------------
-export function drawHeldItem(ctx, item, x, y, t, customColor = null) {
-  if (!item) return;
-  ctx.save();
-  ctx.translate(x, y);
-  ctx.strokeStyle = INK;
-  ctx.lineWidth = 3.5;
-  ctx.lineCap = 'round';
-  ctx.lineJoin = 'round';
-
-  if (item === 'cigarette') {
-    ctx.rotate(-0.22);
-    ctx.fillStyle = '#F8F9FA';
-    ctx.fillRect(0, -4, 30, 8);
-    ctx.strokeRect(0, -4, 30, 8);
-    ctx.fillStyle = '#D99B52';
-    ctx.fillRect(0, -4, 9, 8);
-    ctx.strokeRect(0, -4, 9, 8);
-    ctx.fillStyle = '#FF6B35';
-    ctx.fillRect(28, -4, 5, 8);
-    ctx.strokeRect(28, -4, 5, 8);
-    ctx.strokeStyle = 'rgba(235, 240, 250, 0.72)';
-    ctx.lineWidth = 2.5;
-    const s = Math.sin(t * 4.2) * 3;
-    ctx.beginPath();
-    ctx.moveTo(31, -6);
-    ctx.quadraticCurveTo(34 + s, -16, 29 - s, -26);
-    ctx.stroke();
-  } else if (item === 'chocolate') {
-    ctx.rotate(-0.1);
-    ctx.fillStyle = '#5C3317';
-    ctx.fillRect(-10, -14, 24, 28);
-    ctx.strokeRect(-10, -14, 24, 28);
-    ctx.fillStyle = '#C92A2A';
-    ctx.fillRect(-10, 0, 24, 14);
-    ctx.strokeRect(-10, 0, 24, 14);
-    ctx.strokeStyle = '#3B1E0D'; ctx.lineWidth = 2;
-    ctx.beginPath(); ctx.moveTo(2, -14); ctx.lineTo(2, 0); ctx.stroke();
-  } else if (item === 'letter' || item === 'paper') {
-    ctx.rotate(-0.12);
-    ctx.fillStyle = '#FFF7E0';
-    ctx.fillRect(-12, -10, 28, 20);
-    ctx.strokeRect(-12, -10, 28, 20);
-    ctx.beginPath(); ctx.moveTo(-12, -10); ctx.lineTo(2, 2); ctx.lineTo(16, -10); ctx.stroke();
-    ctx.fillStyle = '#D64545';
-    ctx.beginPath(); ctx.arc(2, 2, 4, 0, Math.PI * 2); ctx.fill();
-  } else if (item === 'cup' || item === 'mug') {
-    ctx.fillStyle = customColor || '#F1F3F5';
-    ctx.beginPath(); ctx.roundRect(-8, -12, 20, 22, 4); ctx.fill(); ctx.stroke();
-    ctx.beginPath(); ctx.arc(13, -1, 6, -Math.PI / 2, Math.PI / 2); ctx.stroke();
-    ctx.strokeStyle = 'rgba(240,245,255,0.75)'; ctx.lineWidth = 2.5;
-    const sw = Math.sin(t * 4) * 2.5;
-    ctx.beginPath(); ctx.moveTo(2, -15); ctx.quadraticCurveTo(4 + sw, -23, 0 - sw, -30); ctx.stroke();
-  } else if (item === 'lantern') {
-    ctx.fillStyle = '#3B314F';
-    ctx.beginPath(); ctx.arc(2, -18, 7, Math.PI, Math.PI * 2); ctx.stroke();
-    ctx.fillStyle = '#FFE082';
-    ctx.fillRect(-7, -14, 18, 24);
-    ctx.strokeRect(-7, -14, 18, 24);
-    ctx.fillStyle = '#3B314F';
-    ctx.fillRect(-9, -18, 22, 5);
-    ctx.fillRect(-9, 10, 22, 5);
-    // Glow inside lantern
-    ctx.fillStyle = 'rgba(255, 224, 130, 0.6)';
-    ctx.beginPath(); ctx.arc(2, -6, 5, 0, Math.PI * 2); ctx.fill();
-  } else if (item === 'coin') {
-    ctx.fillStyle = '#FFCA28';
-    ctx.beginPath(); ctx.arc(4, -2, 10, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
-    ctx.strokeStyle = '#B8860B'; ctx.lineWidth = 2;
-    ctx.beginPath(); ctx.arc(4, -2, 5.5, 0, Math.PI * 2); ctx.stroke();
-  } else if (item === 'key') {
-    ctx.rotate(0.35);
-    ctx.fillStyle = '#F4B942';
-    ctx.beginPath(); ctx.arc(0, 0, 8, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
-    ctx.fillRect(7, -2.5, 20, 5); ctx.strokeRect(7, -2.5, 20, 5);
-    ctx.fillRect(20, 2.5, 4, 6); ctx.fillRect(25, 2.5, 3, 4);
-  } else if (item === 'apple') {
-    ctx.fillStyle = customColor || '#E03131';
-    ctx.beginPath(); ctx.arc(4, 0, 11, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
-    ctx.strokeStyle = '#5C3A21'; ctx.beginPath(); ctx.moveTo(4, -10); ctx.lineTo(6, -18); ctx.stroke();
-    ctx.fillStyle = '#40C057'; ctx.beginPath(); ctx.ellipse(10, -14, 5, 3, -0.4, 0, Math.PI * 2); ctx.fill();
-  } else if (item === 'flower') {
-    ctx.strokeStyle = '#2B8A3E'; ctx.lineWidth = 4;
-    ctx.beginPath(); ctx.moveTo(2, 12); ctx.lineTo(4, -16); ctx.stroke();
-    ctx.fillStyle = customColor || '#FF6B9D'; ctx.strokeStyle = INK; ctx.lineWidth = 2.5;
-    for (let i = 0; i < 5; i++) {
-      const a = (i * Math.PI * 2) / 5;
-      ctx.beginPath(); ctx.arc(4 + Math.cos(a) * 6, -18 + Math.sin(a) * 6, 4.5, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
-    }
-    ctx.fillStyle = '#FFD43B'; ctx.beginPath(); ctx.arc(4, -18, 4.5, 0, Math.PI * 2); ctx.fill();
-  } else if (item === 'bottle') {
-    ctx.fillStyle = customColor || '#B07239';
-    ctx.beginPath(); ctx.roundRect(-6, -12, 16, 26, 5); ctx.fill(); ctx.stroke();
-    ctx.fillRect(-2, -22, 8, 12); ctx.strokeRect(-2, -22, 8, 12);
-    ctx.fillStyle = '#D9B382'; ctx.fillRect(-2, -26, 8, 5);
-  } else if (item === 'spoon') {
-    ctx.rotate(-0.45);
-    ctx.strokeStyle = '#ADB5BD'; ctx.lineWidth = 4.5;
-    ctx.beginPath(); ctx.moveTo(0, 6); ctx.lineTo(24, -12); ctx.stroke();
-    ctx.fillStyle = '#DEE2E6'; ctx.strokeStyle = INK; ctx.lineWidth = 2.5;
-    ctx.beginPath(); ctx.ellipse(27, -15, 7, 4.5, -0.5, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
-  } else if (item === 'bread') {
-    ctx.fillStyle = '#D4A359';
-    ctx.beginPath(); ctx.ellipse(4, 0, 18, 10, 0, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
-    ctx.strokeStyle = '#8F5E3B'; ctx.lineWidth = 2;
-    ctx.beginPath(); ctx.arc(4, 0, 4, 0, Math.PI * 2); ctx.stroke();
-  } else if (item === 'book') {
-    ctx.fillStyle = customColor || '#3B5BDB';
-    ctx.fillRect(-8, -14, 22, 28); ctx.strokeRect(-8, -14, 22, 28);
-    ctx.fillStyle = '#F8F9FA'; ctx.fillRect(10, -12, 4, 24);
-    ctx.fillStyle = INK; ctx.lineWidth = 2;
-    ctx.beginPath(); ctx.moveTo(-8, -14); ctx.lineTo(-8, 14); ctx.stroke();
-    ctx.beginPath(); ctx.moveTo(14, -14); ctx.lineTo(14, 14); ctx.stroke();
-  } else if (item === 'ball') {
-    ctx.fillStyle = '#F8F9FA';
-    ctx.beginPath(); ctx.arc(4, 0, 13, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
-    ctx.fillStyle = INK;
-    ctx.beginPath(); ctx.arc(4, 0, 4.5, 0, Math.PI * 2); ctx.fill();
-  } else if (item === 'flashlight') {
-    ctx.fillStyle = '#495057';
-    ctx.fillRect(-6, -5, 24, 10); ctx.strokeRect(-6, -5, 24, 10);
-    ctx.fillStyle = '#FFE066';
-    ctx.fillRect(16, -7, 6, 14); ctx.strokeRect(16, -7, 6, 14);
-    // Beam hint
-    ctx.fillStyle = 'rgba(255, 224, 102, 0.3)';
-    ctx.beginPath(); ctx.moveTo(22, -3); ctx.lineTo(34, -12); ctx.lineTo(34, 12); ctx.closePath(); ctx.fill();
-  } else if (item === 'box') {
-    ctx.fillStyle = customColor || '#C99663';
-    ctx.fillRect(-11, -11, 24, 22); ctx.strokeRect(-11, -11, 24, 22);
-    ctx.strokeStyle = '#8F5E3B'; ctx.lineWidth = 2.5;
-    ctx.beginPath(); ctx.moveTo(-11, 0); ctx.lineTo(13, 0); ctx.stroke();
-    ctx.beginPath(); ctx.moveTo(0, -11); ctx.lineTo(0, 11); ctx.stroke();
-  } else {
-    ctx.fillStyle = customColor || '#FFD43B';
-    ctx.beginPath(); ctx.arc(4, 0, 9, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+class FaceCanvas {
+  constructor(size = 256) {
+    this.size = size;
+    this.canvas = document.createElement('canvas');
+    this.canvas.width = size;
+    this.canvas.height = size;
+    this.ctx = this.canvas.getContext('2d');
+    this.texture = new THREE.CanvasTexture(this.canvas);
+    this.texture.colorSpace = THREE.SRGBColorSpace;
+    this.needsUpdate = false;
   }
+  clear() {
+    this.ctx.clearRect(0, 0, this.size, this.size);
+    this.needsUpdate = true;
+  }
+  update() {
+    this.texture.needsUpdate = true;
+    this.needsUpdate = false;
+  }
+}
 
-  ctx.restore();
+const faceCache = new WeakMap();
+function getFace(character) {
+  if (!faceCache.has(character)) faceCache.set(character, new FaceCanvas(256));
+  return faceCache.get(character);
 }
 
 // -----------------------------------------------------------------------------
-// Two-segment limb: shoulder/hip -> elbow/knee -> hand/foot.
+// Expression drawing on face canvas
 // -----------------------------------------------------------------------------
-function drawLimb(ctx, from, to, bend, lineWidth = 10, jointRadius = 7) {
-  const mx = (from[0] + to[0]) / 2;
-  const my = (from[1] + to[1]) / 2;
-  const dx = to[0] - from[0];
-  const dy = to[1] - from[1];
-  const dist = Math.hypot(dx, dy) || 1;
-  const nx = -dy / dist;
-  const ny = dx / dist;
-  const joint = [mx + nx * bend, my + ny * bend];
+function drawFace(face, expr, isTalking, frameIdx, lookX = 0, lookY = 0) {
+  const { ctx, size } = face;
+  ctx.clearRect(0, 0, size, size);
+  const cx = size / 2;
+  const cy = size / 2;
+  const ink = '#1B1530';
+  const white = '#FFFFFF';
 
-  ctx.strokeStyle = INK;
-  ctx.lineWidth = lineWidth;
-  ctx.lineCap = 'round';
-  ctx.lineJoin = 'round';
+  ctx.fillStyle = '#FFF8EB';
+  ctx.fillRect(0, 0, size, size);
+
+  // Head outline
+  ctx.strokeStyle = ink;
+  ctx.lineWidth = 8;
   ctx.beginPath();
-  ctx.moveTo(from[0], from[1]);
-  ctx.lineTo(joint[0], joint[1]);
-  ctx.lineTo(to[0], to[1]);
+  ctx.ellipse(cx, cy - 10, 90, 100, 0, 0, Math.PI * 2);
   ctx.stroke();
-
-  ctx.fillStyle = '#E8E4DA';
-  ctx.beginPath();
-  ctx.arc(joint[0], joint[1], jointRadius * 0.85, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.lineWidth = 5;
-  ctx.strokeStyle = INK;
-  ctx.beginPath();
-  ctx.arc(joint[0], joint[1], jointRadius * 0.85, 0, Math.PI * 2);
-  ctx.stroke();
-  ctx.lineWidth = lineWidth;
-}
-
-// -----------------------------------------------------------------------------
-// Deterministic pose: every joint position is a pure function of (config, t).
-// -----------------------------------------------------------------------------
-export function computePose(cfg, t) {
-  const preset = OUTFITS[cfg.outfit] || {};
-  const scale = cfg.scale || 1.0;
-  const ph = cfg.phaseOffset || 0;
-
-  const pose = cfg.pose || 'idle';
-  const expr = cfg.expression || 'neutral';
-  const facing = cfg.facing >= 0 ? 1 : -1;
-  const isMoving = pose === 'walk' || pose === 'run' || pose === 'march';
-
-  // ---------- Breath & body sway ----------
-  const breath = 1 + 0.015 * Math.sin((t * 2 * Math.PI) / 2.7 + ph);
-  const bodySway = isMoving ? 0 : Math.sin(t * 1.9 + ph) * 0.015;
-  const lean = cfg.lean ?? (
-    pose === 'run' ? 0.12 :
-    pose === 'give' ? 0.06 :
-    pose === 'kick' ? -0.08 :
-    pose === 'cheer' ? Math.sin(t * 6.5 + ph) * 0.04 :
-    pose === 'panic' ? Math.sin(t * 14 + ph) * 0.08 :
-    bodySway
-  );
-
-  let sy = breath;
-  if (pose === 'shocked' || pose === 'panic') sy = 1.0 + 0.06 * Math.sin(t * 16);
-  if (pose === 'cheer') sy = 1.0 + Math.abs(Math.sin(t * 5.2 + ph)) * 0.05;
-  // Squash and stretch: when body goes down (sy up), width goes down (sx down) and vice versa
-  const sx = 1 / Math.sqrt(sy);
-
-  // ---------- Gait (walk / run / march) ----------
-  const gaitSpeed = pose === 'run' ? 2.6 : pose === 'march' ? 1.9 : 1.4;
-  const gaitPhase = ((t * gaitSpeed) % 1.0 + 1.0) % 1.0;
-  const strideAmt = pose === 'run' ? 34 : pose === 'march' ? 20 : 16;
-  const liftH = pose === 'run' ? 30 : pose === 'march' ? 22 : 14;
-  const bobAmt = pose === 'run' ? 16 : pose === 'march' ? 10 : 0;
-  // Double bounce for walk (down on each step), single for run
-  const bob = isMoving
-    ? (pose === 'walk'
-       ? Math.abs(Math.sin(gaitPhase * Math.PI * 2)) * bobAmt + Math.abs(Math.sin(gaitPhase * Math.PI * 4)) * bobAmt * 0.5
-       : Math.abs(Math.sin(gaitPhase * Math.PI * 2)) * bobAmt)
-    : Math.sin(t * 2.2 + ph) * 2.5;
-
-  const legTopY = 356 - bob;
-  const footY = 474;
-  const hipX = 23;
-  const torsoTopY = 232 - bob;
-  const shoulderY = 258 - bob;
-  const headY = 152 - bob;
-  const headRx = 76;
-  const headRy = 71;
-
-  // ---------- Legs (grounded, two-segment) ----------
-  const p2 = gaitPhase * Math.PI * 2;
-  // Left foot planted in first half, swings in second; right foot opposite.
-  const leftPlanted = gaitPhase < 0.5;
-  const rightPlanted = !leftPlanted;
-  // Foot lift curve: ease up and down smoothly
-  const leftLift = leftPlanted ? 0 : Math.sin((gaitPhase - 0.5) * 2 * Math.PI) * liftH;
-  const rightLift = rightPlanted ? 0 : Math.sin(gaitPhase * 2 * Math.PI) * liftH;
-
-  const leftFootX = -hipX - Math.cos(p2) * strideAmt;
-  const rightFootX = hipX + Math.cos(p2) * strideAmt;
-  const leftFootY = footY - leftLift;
-  const rightFootY = footY - rightLift;
-
-  const limbs = {
-    leftFoot:  [leftFootX, leftFootY],
-    rightFoot: [rightFootX, rightFootY],
-    leftKnee:  null,
-    rightKnee: null,
-  };
-
-  function knee(hip, foot, planted) {
-    const mx = (hip[0] + foot[0]) / 2;
-    const my = (hip[1] + foot[1]) / 2;
-    const dx = foot[0] - hip[0];
-    const dy = foot[1] - hip[1];
-    const dist = Math.hypot(dx, dy) || 1;
-    const nx = -dy / dist;
-    const ny = dx / dist;
-    // Knee bends outward when swinging, soft when planted for stability
-    const bend = planted ? 8 : (pose === 'run' ? 28 : 24);
-    return [mx + nx * bend, my + ny * bend];
-  }
-  const lHip = [-hipX, legTopY];
-  const rHip = [ hipX, legTopY];
-  limbs.leftKnee = knee(lHip, limbs.leftFoot, leftPlanted);
-  limbs.rightKnee = knee(rHip, limbs.rightFoot, rightPlanted);
-
-  // ---------- Arms (two-segment, counter-swing with legs) ----------
-  const drawArmTarget = (side, tx, ty, bend) => ({ side, tx, ty, bend });
-  let armTargets = [];
-  if (pose === 'give') {
-    armTargets = [drawArmTarget(-1, -76, 330, -14), drawArmTarget(1, 134, 258, 14)];
-  } else if (pose === 'receive') {
-    armTargets = [drawArmTarget(-1, -68, 326, -12), drawArmTarget(1, 114, 266, 18)];
-  } else if (pose === 'hold') {
-    armTargets = [drawArmTarget(-1, -76, 332, -14), drawArmTarget(1, 96, 274 + Math.sin(t * 2.4 + ph) * 4, 24)];
-  } else if (pose === 'wave') {
-    armTargets = [drawArmTarget(-1, -76, 326 + Math.sin(t * 2.6 + ph) * 5, -18), drawArmTarget(1, 96 + Math.sin(t * 7.5 + ph) * 16, 178 + Math.cos(t * 7.5 + ph) * 10, 28)];
-  } else if (pose === 'cheer') {
-    const pump = Math.sin(t * 6.5 + ph) * 16;
-    armTargets = [drawArmTarget(-1, -92, 168 + pump, -26), drawArmTarget(1, 92, 168 - pump, 26)];
-  } else if (pose === 'salute') {
-    armTargets = [drawArmTarget(-1, -72, 336, -14), drawArmTarget(1, 56, 134, 48)];
-  } else if (pose === 'talk') {
-    const gest = Math.sin(t * 5.2 + ph) * 18;
-    armTargets = [drawArmTarget(-1, -86, 296 - gest * 0.5, -22), drawArmTarget(1, 94, 274 + gest, 24)];
-  } else if (pose === 'point') {
-    armTargets = [drawArmTarget(-1, -74, 332 + Math.sin(t * 2 + ph) * 4, -16), drawArmTarget(1, 130, 238 + Math.sin(t * 3.2 + ph) * 5, 20)];
-  } else if (pose === 'pour') {
-    armTargets = [drawArmTarget(-1, -74, 322, -14), drawArmTarget(1, 118, 270 + Math.sin(t * 4.2 + ph) * 7, 22)];
-  } else if (pose === 'panic') {
-    armTargets = [drawArmTarget(-1, -104, 180 + Math.sin(t * 14 + ph) * 14, -26), drawArmTarget(1, 104, 180 - Math.sin(t * 14 + ph) * 14, 26)];
-  } else if (pose === 'shrug') {
-    armTargets = [drawArmTarget(-1, -94, 244 + Math.sin(t * 2.5 + ph) * 4, -26), drawArmTarget(1, 94, 244 + Math.sin(t * 2.5 + ph) * 4, 26)];
-  } else if (pose === 'kick') {
-    armTargets = [drawArmTarget(-1, -92, 272, -20), drawArmTarget(1, 88, 296, 20)];
-  } else if (pose === 'run' || pose === 'march') {
-    // Counter-swing: left arm forward when right leg forward
-    const swing = strideAmt * 1.25;
-    const armLift = pose === 'run' ? 12 : 0;
-    armTargets = [drawArmTarget(-1, -76 + swing, 304 + armLift, -22), drawArmTarget(1, 76 - swing, 304 - armLift, 22)];
-  } else if (pose === 'walk') {
-    // Gentle counter-swing walk
-    const swing = strideAmt * 0.9;
-    const armLift = Math.abs(Math.sin(gaitPhase * Math.PI * 2)) * 6;
-    armTargets = [drawArmTarget(-1, -76 + swing, 304 + armLift, -18), drawArmTarget(1, 76 - swing, 304 - armLift, 18)];
-  } else {
-    // Idle: gentle sway
-    const swayX = Math.sin(t * 2.1 + ph) * 4;
-    const swayY = Math.cos(t * 2.1 + ph) * 5;
-    armTargets = [drawArmTarget(-1, -78 + swayX, 336 + swayY, -18), drawArmTarget(1, 78 - swayX, 336 - swayY, 18)];
-  }
-
-  // Resolve arm targets into canvas x (mirror for left side) + compute elbows.
-  const arms = armTargets.map((a) => {
-    const canvasX = a.side === 1 ? a.tx : -a.tx;
-    return {
-      side: a.side,
-      hand: [canvasX, a.ty],
-      shoulder: [a.side * 46, shoulderY],
-      elbow: null,
-      bend: a.bend * a.side,
-    };
-  });
-  for (const arm of arms) {
-    const mx = (arm.shoulder[0] + arm.hand[0]) / 2;
-    const my = (arm.shoulder[1] + arm.hand[1]) / 2;
-    const dx = arm.hand[0] - arm.shoulder[0];
-    const dy = arm.hand[1] - arm.shoulder[1];
-    const dist = Math.hypot(dx, dy) || 1;
-    const nx = -dy / dist;
-    const ny = dx / dist;
-    arm.elbow = [mx + nx * arm.bend, my + ny * arm.bend];
-  }
-  const rightHand = arms.find((a) => a.side === 1);
-  const leftHand = arms.find((a) => a.side === -1);
-
-  // ---------- Head / face ----------
-  // Head nod: talking nods, laughing bobs, idle subtle nod
-  const headNod = (cfg.talking === true || expr === 'laughing') ? Math.sin(t * 8 + ph) * 0.05 : Math.sin((t * 2 * Math.PI) / 3.4 + ph) * 0.03;
-  // Head turn toward look direction
-  const headTurn = (cfg.lookX ?? 0) * 0.15;
-  const lookX = cfg.lookX ?? 0;
-  const lookY = cfg.lookY ?? 0;
-  const eyeY = -6 + lookY * 4;
-  const eyeX = 24;
-  const lx = lookX * 5;
-
-  // ---------- Secondary motion: scarf ----------
-  const scarfLag = t - 3 / 24;
-  const scarfFlutter = Math.sin(scarfLag * 6 + ph) * 10;
-
-  return {
-    scale, facing, sx, sy, lean, breath,
-    legTopY, footY, hipX, torsoTopY, shoulderY, headY, headRx, headRy,
-    headNod, headTurn, lookX, lookY, eyeY, eyeX, lx,
-    leftFoot: limbs.leftFoot, rightFoot: limbs.rightFoot,
-    leftKnee: limbs.leftKnee, rightKnee: limbs.rightKnee,
-    leftHip: lHip, rightHip: rHip,
-    arms, rightHand: rightHand ? rightHand.hand : null, leftHand: leftHand ? leftHand.hand : null,
-    isMoving, gaitPhase, scarfFlutter, ph,
-  };
-}
-
-// -----------------------------------------------------------------------------
-// Drawing
-// -----------------------------------------------------------------------------
-export function drawStickerCharacter(ctx, w, h, cfg, pose, t, opts) {
-  const { blink, isSpeaking, frameIdx } = opts;
-  ctx.clearRect(0, 0, w, h);
-
-  const preset = OUTFITS[cfg.outfit] || {};
-  const headColor = cfg.headColor || preset.headColor || '#FFF8EB';
-  const coatColor = cfg.coatColor || preset.coatColor || '#2A9D8F';
-  const vestColor = cfg.vestColor || preset.vestColor || '#E9C46A';
-  const scarfColor = cfg.scarfColor !== undefined ? cfg.scarfColor : (preset.scarfColor ?? null);
-  const hat = cfg.hat || preset.hat || 'none';
-  const hatColor = cfg.hatColor || preset.hatColor || '#4A4036';
-  const bootColor = cfg.bootColor || preset.bootColor || '#2E2633';
-  const gloveColor = cfg.gloveColor || preset.gloveColor || headColor;
-  const glasses = cfg.glasses ?? preset.glasses ?? false;
-  const mustache = cfg.mustache ?? preset.mustache ?? false;
-  const hairColor = cfg.hairColor || preset.hairColor || '#3B2F2F';
-
-  const {
-    sx, sy, lean, legTopY, footY, torsoTopY, shoulderY, headY,
-    headRx, headRy, headNod, headTurn, eyeY, eyeX, lx, lookX, lookY,
-    leftFoot, rightFoot, leftKnee, rightKnee, leftHip, rightHip,
-    arms, rightHand, leftHand, isMoving, scarfFlutter, ph,
-  } = pose;
-
-  const heldItem = cfg.heldItem || null;
-  const heldItemColor = cfg.heldItemColor || null;
-  const expr = cfg.expression || 'neutral';
-
-  ctx.save();
-  ctx.translate(w * 0.5, 476);
-  ctx.scale(sx, sy);
-  ctx.rotate(lean);
-  ctx.translate(0, -476);
-
-  // ---------- Legs ----------
-  ctx.strokeStyle = INK;
-  ctx.lineWidth = 10;
-  ctx.lineCap = 'round';
-  ctx.lineJoin = 'round';
-  const drawLeg = (hip, knee, foot, bootOut) => {
-    ctx.beginPath();
-    ctx.moveTo(hip[0], hip[1]);
-    ctx.lineTo(knee[0], knee[1]);
-    ctx.lineTo(foot[0], foot[1]);
-    ctx.stroke();
-    ctx.fillStyle = bootColor;
-    ctx.beginPath();
-    ctx.ellipse(foot[0] + bootOut, foot[1], 20, 10, 0, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.lineWidth = 5;
-    ctx.strokeStyle = INK;
-    ctx.beginPath();
-    ctx.ellipse(foot[0] + bootOut, foot[1], 20, 10, 0, 0, Math.PI * 2);
-    ctx.stroke();
-    ctx.lineWidth = 10;
-  };
-  drawLeg(leftHip, leftKnee, leftFoot, -5);
-  drawLeg(rightHip, rightKnee, rightFoot, 5);
-
-  // ---------- Arms ----------
-  const gloveFill = gloveColor;
-  for (const arm of arms) {
-    drawLimb(ctx, arm.shoulder, arm.elbow, 0, 10, 7);
-    drawLimb(ctx, arm.elbow, arm.hand, 0, 10, 7);
-    ctx.fillStyle = gloveFill;
-    ctx.beginPath();
-    ctx.arc(arm.hand[0], arm.hand[1], 12, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.lineWidth = 5;
-    ctx.strokeStyle = INK;
-    ctx.beginPath();
-    ctx.arc(arm.hand[0], arm.hand[1], 12, 0, Math.PI * 2);
-    ctx.stroke();
-    ctx.lineWidth = 10;
-  }
-
-  // Hand-held prop locked inside the right hand.
-  if (heldItem && rightHand) {
-    drawHeldItem(ctx, heldItem, rightHand[0], rightHand[1], t, heldItemColor);
-  }
-
-  // ---------- Torso ----------
-  ctx.beginPath();
-  ctx.moveTo(-46, torsoTopY + 12);
-  ctx.quadraticCurveTo(0, torsoTopY - 8, 46, torsoTopY + 12);
-  ctx.lineTo(54, legTopY + 10);
-  ctx.quadraticCurveTo(0, legTopY + 24, -54, legTopY + 10);
-  ctx.closePath();
-  ctx.fillStyle = coatColor;
-  ctx.fill();
-  ctx.save();
-  ctx.clip();
-  ctx.fillStyle = 'rgba(27, 21, 48, 0.16)';
-  ctx.fillRect(10, torsoTopY - 12, 64, 165);
-  ctx.fillStyle = vestColor;
-  ctx.fillRect(-15, torsoTopY, 30, 145);
-  ctx.fillStyle = 'rgba(27,21,48,0.45)';
-  for (let by = torsoTopY + 28; by < legTopY - 10; by += 26) {
-    ctx.beginPath(); ctx.arc(0, by, 4, 0, Math.PI * 2); ctx.fill();
-  }
-  ctx.restore();
-  ctx.strokeStyle = INK;
-  ctx.lineWidth = 7.5;
-  ctx.beginPath();
-  ctx.moveTo(-46, torsoTopY + 12);
-  ctx.quadraticCurveTo(0, torsoTopY - 8, 46, torsoTopY + 12);
-  ctx.lineTo(54, legTopY + 10);
-  ctx.quadraticCurveTo(0, legTopY + 24, -54, legTopY + 10);
-  ctx.closePath();
-  ctx.stroke();
-
-  // ---------- Scarf (secondary motion, overlap lag) ----------
-  if (scarfColor) {
-    const flutter = scarfFlutter;
-    ctx.fillStyle = scarfColor;
-    ctx.strokeStyle = INK;
-    ctx.lineWidth = 6;
-    ctx.beginPath();
-    ctx.roundRect(-48, torsoTopY - 6, 96, 24, 10);
-    ctx.fill();
-    ctx.stroke();
-    ctx.beginPath();
-    ctx.moveTo(16, torsoTopY + 16);
-    ctx.quadraticCurveTo(42 + flutter * 0.5, torsoTopY + 50, 32 + flutter, torsoTopY + 86);
-    ctx.lineTo(12 + flutter, torsoTopY + 80);
-    ctx.quadraticCurveTo(20 + flutter * 0.4, torsoTopY + 46, 2, torsoTopY + 16);
-    ctx.closePath();
-    ctx.fill();
-    ctx.stroke();
-  }
-
-  // ---------- Head ----------
-  ctx.save();
-  ctx.translate(headTurn * 30, headY);
-  ctx.rotate(headNod);
-
-  for (const sSide of [-1, 1]) {
-    ctx.fillStyle = headColor;
-    ctx.strokeStyle = INK;
-    ctx.lineWidth = 6.5;
-    ctx.beginPath();
-    ctx.ellipse(sSide * (headRx + 2), 6, 10, 14, 0, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.stroke();
-  }
-
-  traceHead(ctx, headRx, headRy);
-  ctx.fillStyle = headColor;
   ctx.fill();
 
-  ctx.save();
-  traceHead(ctx, headRx, headRy);
-  ctx.clip();
-  ctx.fillStyle = 'rgba(120, 108, 165, 0.14)';
-  ctx.beginPath();
-  ctx.ellipse(26, 30, headRx, headRy * 0.9, 0, 0, Math.PI * 2);
-  ctx.fill();
-  for (const cx of [-42, 42]) {
-    const g = ctx.createRadialGradient(cx, 16, 1, cx, 16, 18);
-    g.addColorStop(0, 'rgba(255, 126, 116, 0.36)');
-    g.addColorStop(1, 'rgba(255, 126, 116, 0.0)');
-    ctx.fillStyle = g;
-    ctx.beginPath();
-    ctx.arc(cx, 16, 18, 0, Math.PI * 2);
-    ctx.fill();
-  }
-  ctx.restore();
+  // Eyes
+  const eyeXOffset = lookX * 12;
+  const eyeYOffset = lookY * 12;
+  const blink = frameIdx % 24 > 22; // blink every ~1s for 2 frames
+  const erx = expr === 'shocked' ? 14 : 10;
+  const ery = expr === 'shocked' ? 16 : 12;
 
-  traceHead(ctx, headRx, headRy);
-  ctx.strokeStyle = INK;
-  ctx.lineWidth = 8.5;
-  ctx.stroke();
-
-  // ---------- Eyes ----------
-  ctx.fillStyle = INK;
-  ctx.strokeStyle = INK;
-  // Eye dart: eyes look around slightly when idle
-  const dart = isMoving ? 0 : Math.sin(t * 3.1 + ph) * 1.5;
-  const erx = expr === 'shocked' ? 11 : 8.5;
-  const ery = expr === 'shocked' ? 13 : 10.5;
   if (blink && expr !== 'shocked') {
+    ctx.strokeStyle = ink;
     ctx.lineWidth = 6;
     ctx.lineCap = 'round';
-    for (const sSide of [-1, 1]) {
+    for (const sx of [-1, 1]) {
       ctx.beginPath();
-      ctx.arc(sSide * eyeX + lx + dart, eyeY + 2, 10, 0.12 * Math.PI, 0.88 * Math.PI);
+      ctx.arc(cx + sx * 28 + eyeXOffset, cy - 20 + eyeYOffset, 11, 0.12 * Math.PI, 0.88 * Math.PI);
       ctx.stroke();
     }
   } else {
-    for (const sSide of [-1, 1]) {
-      ctx.fillStyle = INK;
+    ctx.fillStyle = ink;
+    for (const sx of [-1, 1]) {
       ctx.beginPath();
-      ctx.ellipse(sSide * eyeX + lx + dart, eyeY, erx, ery, 0, 0, Math.PI * 2);
+      ctx.ellipse(cx + sx * 28 + eyeXOffset, cy - 20 + eyeYOffset, erx, ery, 0, 0, Math.PI * 2);
       ctx.fill();
-      ctx.fillStyle = '#FFFFFF';
-      ctx.beginPath(); ctx.arc(sSide * eyeX + lx + dart - 2.6, eyeY - 3.6, 3.0, 0, Math.PI * 2); ctx.fill();
-      ctx.beginPath(); ctx.arc(sSide * eyeX + lx + dart + 2.8, eyeY + 2.4, 1.4, 0, Math.PI * 2); ctx.fill();
+      // Eye shine
+      ctx.fillStyle = white;
+      ctx.beginPath();
+      ctx.arc(cx + sx * 28 + eyeXOffset - 3, cy - 23 + eyeYOffset, 3, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = ink;
     }
   }
 
-  if (glasses) {
-    ctx.strokeStyle = INK;
-    ctx.lineWidth = 4.5;
-    for (const sSide of [-1, 1]) {
-      ctx.beginPath(); ctx.arc(sSide * eyeX + lx + dart, eyeY, 17, 0, Math.PI * 2); ctx.stroke();
-    }
-    ctx.beginPath(); ctx.moveTo(-7 + lx + dart, eyeY); ctx.lineTo(7 + lx + dart, eyeY); ctx.stroke();
-  }
-
-  // ---------- Eyebrows ----------
-  ctx.strokeStyle = INK;
-  ctx.lineWidth = 6.5;
+  // Eyebrows
+  ctx.strokeStyle = ink;
+  ctx.lineWidth = 7;
   ctx.lineCap = 'round';
-  const browY = expr === 'angry' || expr === 'determined' ? -20 : expr === 'worried' || expr === 'sad' || expr === 'scared' ? -28 : expr === 'shocked' || expr === 'curious' ? -32 : -26;
-  const browInner = expr === 'angry' || expr === 'determined' ? -16 : expr === 'worried' || expr === 'sad' || expr === 'scared' ? -24 : expr === 'shocked' || expr === 'curious' ? -10 : -14;
   if (expr === 'angry' || expr === 'determined') {
-    ctx.beginPath(); ctx.moveTo(-42, browY - 4); ctx.lineTo(-14, browY + 4); ctx.stroke();
-    ctx.beginPath(); ctx.moveTo(42, browY - 4); ctx.lineTo(14, browY + 4); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(cx - 40, cy - 45); ctx.lineTo(cx - 12, cy - 35); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(cx + 40, cy - 45); ctx.lineTo(cx + 12, cy - 35); ctx.stroke();
   } else if (expr === 'worried' || expr === 'sad' || expr === 'scared') {
-    ctx.beginPath(); ctx.moveTo(-40, browY); ctx.lineTo(-12, browY - 8); ctx.stroke();
-    ctx.beginPath(); ctx.moveTo(40, browY); ctx.lineTo(12, browY - 8); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(cx - 36, cy - 32); ctx.lineTo(cx - 12, cy - 44); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(cx + 36, cy - 32); ctx.lineTo(cx + 12, cy - 44); ctx.stroke();
   } else if (expr === 'shocked' || expr === 'curious') {
-    ctx.beginPath(); ctx.moveTo(-40, browY - 6); ctx.lineTo(-12, browY); ctx.stroke();
-    ctx.beginPath(); ctx.moveTo(40, browY - 6); ctx.lineTo(12, browY); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(cx - 34, cy - 52); ctx.lineTo(cx - 12, cy - 48); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(cx + 34, cy - 52); ctx.lineTo(cx + 12, cy - 48); ctx.stroke();
   } else if (expr === 'smug') {
-    ctx.beginPath(); ctx.moveTo(-36, browY + 2); ctx.lineTo(-14, browY + 1); ctx.stroke();
-    ctx.beginPath(); ctx.moveTo(38, browY - 8); ctx.lineTo(12, browY + 1); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(cx - 36, cy - 30); ctx.lineTo(cx - 14, cy - 29); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(cx + 38, cy - 41); ctx.lineTo(cx + 12, cy - 31); ctx.stroke();
   } else {
-    ctx.beginPath(); ctx.moveTo(-36, browY); ctx.lineTo(-14, browY + 1); ctx.stroke();
-    ctx.beginPath(); ctx.moveTo(36, browY); ctx.lineTo(14, browY + 1); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(cx - 34, cy - 34); ctx.lineTo(cx - 14, cy - 35); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(cx + 34, cy - 34); ctx.lineTo(cx + 14, cy - 35); ctx.stroke();
   }
 
-  if (mustache) {
-    ctx.fillStyle = hairColor;
-    ctx.strokeStyle = INK;
-    ctx.lineWidth = 4;
-    ctx.beginPath();
-    ctx.ellipse(-12, 20, 14, 6, -0.2, 0, Math.PI * 2);
-    ctx.ellipse(12, 20, 14, 6, 0.2, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.stroke();
-  }
-
-  // ---------- Mouth (ONLY this character's own speech chatters) ----------
-  // Viseme-based mouth shapes: closed, open, rounded, teeth, smile, frown
-  ctx.fillStyle = INK;
-  ctx.strokeStyle = INK;
-  ctx.lineWidth = 5.5;
+  // Mouth — only the speaking character chatters
+  ctx.strokeStyle = ink;
+  ctx.lineWidth = 6;
   ctx.lineCap = 'round';
-  ctx.beginPath();
-  if (isSpeaking && frameIdx % 4 !== 0) {
+  if (isTalking && frameIdx % 4 !== 0) {
     const v = frameIdx % 8;
     if (v === 0 || v === 7) {
-      // Closed (consonants like M, P, B)
-      ctx.moveTo(-10, 28); ctx.quadraticCurveTo(0, 30, 10, 28); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(cx - 12, cy + 20); ctx.lineTo(cx + 12, cy + 20); ctx.stroke();
     } else if (v === 1 || v === 2) {
-      // Open wide (A, ah)
-      ctx.ellipse(0, 28, 12, 11, 0, 0, Math.PI * 2); ctx.fill();
+      ctx.beginPath(); ctx.ellipse(cx, cy + 22, 14, 16, 0, 0, Math.PI * 2); ctx.stroke();
     } else if (v === 3 || v === 4) {
-      // Rounded (O, U, W)
-      ctx.ellipse(0, 28, 7, 9, 0, 0, Math.PI * 2); ctx.fill();
+      ctx.beginPath(); ctx.ellipse(cx, cy + 20, 10, 12, 0, 0, Math.PI * 2); ctx.stroke();
     } else if (v === 5 || v === 6) {
-      // Teeth showing (E, I)
-      ctx.moveTo(-9, 26); ctx.lineTo(-9, 30); ctx.lineTo(9, 30); ctx.lineTo(9, 26); ctx.lineTo(0, 28); ctx.lineTo(-9, 26); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(cx - 10, cy + 18); ctx.lineTo(cx - 10, cy + 24); ctx.lineTo(cx + 10, cy + 24); ctx.lineTo(cx + 10, cy + 18); ctx.lineTo(cx, cy + 20); ctx.lineTo(cx - 10, cy + 18); ctx.stroke();
     }
   } else if (expr === 'shocked' || expr === 'scared') {
-    ctx.ellipse(0, 30, 10, 13, 0, 0, Math.PI * 2); ctx.fill();
+    ctx.beginPath(); ctx.ellipse(cx, cy + 24, 12, 16, 0, 0, Math.PI * 2); ctx.stroke();
   } else if (expr === 'laughing' || expr === 'happy') {
-    ctx.arc(0, 22, 16, 0.1 * Math.PI, 0.9 * Math.PI); ctx.fill();
+    ctx.beginPath(); ctx.arc(cx, cy + 18, 16, 0.1 * Math.PI, 0.9 * Math.PI); ctx.stroke();
   } else if (expr === 'angry' || expr === 'sad' || expr === 'worried') {
-    ctx.arc(0, 42, 14, Math.PI * 1.2, Math.PI * 1.8); ctx.stroke();
+    ctx.beginPath(); ctx.arc(cx, cy + 32, 14, Math.PI * 1.2, Math.PI * 1.8); ctx.stroke();
   } else if (expr === 'smug') {
-    ctx.moveTo(-12, 30); ctx.quadraticCurveTo(8, 36, 20, 22); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(cx - 12, cy + 26); ctx.quadraticCurveTo(cx, cy + 30, cx + 12, cy + 22); ctx.stroke();
   } else if (expr === 'determined') {
-    ctx.moveTo(-12, 28); ctx.lineTo(12, 28); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(cx - 12, cy + 24); ctx.lineTo(cx + 12, cy + 24); ctx.stroke();
   } else {
-    ctx.arc(0, 20, 13, 0.22 * Math.PI, 0.78 * Math.PI); ctx.stroke();
+    ctx.beginPath(); ctx.arc(cx, cy + 18, 14, 0.22 * Math.PI, 0.78 * Math.PI); ctx.stroke();
   }
 
-  // ---------- Hat ----------
-  ctx.strokeStyle = INK;
-  ctx.lineWidth = 7;
-  if (hat === 'brodie' || hat === 'pith') {
-    ctx.fillStyle = hatColor;
-    ctx.beginPath(); ctx.ellipse(0, -32, headRx * 1.24, 15, 0, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
-    ctx.beginPath(); ctx.arc(0, -32, headRx * 0.78, Math.PI, Math.PI * 2); ctx.closePath(); ctx.fill(); ctx.stroke();
-  } else if (hat === 'sailor_cap') {
-    ctx.fillStyle = hatColor;
-    ctx.beginPath(); ctx.roundRect(-headRx * 0.82, -62, headRx * 1.64, 30, 12); ctx.fill(); ctx.stroke();
-    ctx.fillStyle = '#2B5B84'; ctx.fillRect(-headRx * 0.74, -44, headRx * 1.48, 10);
-  } else if (hat === 'hardhat') {
-    ctx.fillStyle = hatColor;
-    ctx.beginPath(); ctx.arc(0, -28, headRx * 0.94, Math.PI, Math.PI * 2); ctx.closePath(); ctx.fill(); ctx.stroke();
-    ctx.beginPath(); ctx.roundRect(-headRx * 1.06, -34, headRx * 2.12, 14, 6); ctx.fill(); ctx.stroke();
-  } else if (hat === 'aviator') {
-    ctx.fillStyle = hatColor;
-    ctx.beginPath(); ctx.arc(0, -14, headRx * 1.03, Math.PI * 0.96, Math.PI * 2.04); ctx.closePath(); ctx.fill(); ctx.stroke();
-    for (const gx of [-26, 26]) {
-      ctx.fillStyle = '#3B314F'; ctx.beginPath(); ctx.arc(gx, -46, 19, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
-      ctx.fillStyle = '#7CE8FF'; ctx.beginPath(); ctx.arc(gx, -46, 11, 0, Math.PI * 2); ctx.fill();
-    }
-  } else if (hat === 'fedora') {
-    ctx.fillStyle = hatColor;
-    ctx.beginPath(); ctx.ellipse(0, -38, headRx * 1.24, 13, 0, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
-    ctx.beginPath(); ctx.roundRect(-headRx * 0.72, -84, headRx * 1.44, 48, 12); ctx.fill(); ctx.stroke();
-  } else if (hat === 'beanie' || hat === 'cap') {
-    ctx.fillStyle = hatColor;
-    ctx.beginPath(); ctx.arc(0, -24, headRx * 0.96, Math.PI, Math.PI * 2); ctx.closePath(); ctx.fill(); ctx.stroke();
-    ctx.beginPath(); ctx.roundRect(-headRx * 0.98, -34, headRx * 1.96, 20, 10); ctx.fill(); ctx.stroke();
-  } else if (hat === 'crown') {
-    ctx.fillStyle = hatColor;
-    ctx.beginPath();
-    ctx.moveTo(-48, -54); ctx.lineTo(-56, -108); ctx.lineTo(-20, -80);
-    ctx.lineTo(0, -116); ctx.lineTo(20, -80); ctx.lineTo(56, -108); ctx.lineTo(48, -54);
-    ctx.closePath(); ctx.fill(); ctx.stroke();
-  } else if (hat === 'chef') {
-    ctx.fillStyle = '#FFFFFF';
-    ctx.beginPath(); ctx.arc(-26, -82, 28, 0, Math.PI * 2).arc(0, -94, 32, 0, Math.PI * 2).arc(26, -82, 28, 0, Math.PI * 2);
-    ctx.fill(); ctx.stroke();
-    ctx.beginPath(); ctx.roundRect(-50, -72, 100, 30, 8); ctx.fill(); ctx.stroke();
-  } else if (hat === 'visor') {
-    ctx.fillStyle = 'rgba(78, 168, 222, 0.28)';
-    ctx.beginPath(); ctx.arc(0, -4, headRx * 1.18, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
-  }
-
-  ctx.restore();
-  ctx.restore();
+  face.update();
 }
 
 // -----------------------------------------------------------------------------
-// Prop sprite: renders any heldItem onto a canvas texture so a prop can travel
-// through the 3D world (hand-off arc, world interaction) independent of cards.
+// Hand mesh: simple 3D hand that props can attach to
 // -----------------------------------------------------------------------------
-export class PropSprite {
-  constructor({ item = 'coin', size = 1.1, color = null, fps = FPS } = {}) {
-    this.item = item;
-    this.size = size;
-    this.color = color;
-    this.canvas = document.createElement('canvas');
-    this.canvas.width = 256;
-    this.canvas.height = 256;
-    this.ctx = this.canvas.getContext('2d');
-    this.texture = new THREE.CanvasTexture(this.canvas);
-    this.texture.colorSpace = THREE.SRGBColorSpace;
-    const mat = new THREE.SpriteMaterial({
-      map: this.texture,
-      transparent: true,
-      depthWrite: false,
-      fog: false,
-    });
-    this.sprite = new THREE.Sprite(mat);
-    this.sprite.scale.set(size, size, 1);
-    this.visible = false;
-    this.t = 0;
+function makeHand(color) {
+  const group = new THREE.Group();
+  // Palm
+  const palm = new THREE.Mesh(
+    new THREE.BoxGeometry(0.14, 0.16, 0.1),
+    new THREE.MeshToonMaterial({ color })
+  );
+  palm.position.set(0, 0, 0.05);
+  group.add(palm);
+  // Fingers (simple stubs)
+  const fingerMat = new THREE.MeshToonMaterial({ color });
+  for (let i = 0; i < 4; i++) {
+    const finger = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.1, 0.04), fingerMat);
+    finger.position.set(-0.06 + i * 0.04, 0.09, 0.08);
+    finger.rotation.x = -0.3;
+    group.add(finger);
   }
-  update(t) {
-    this.t = t;
-    const { ctx } = this;
-    ctx.clearRect(0, 0, 256, 256);
-    ctx.save();
-    ctx.translate(128, 128);
-    drawHeldItem(ctx, this.item, 0, 0, t, this.color);
-    ctx.restore();
-    this.texture.needsUpdate = true;
-    this.sprite.visible = this.visible;
-  }
+  // Thumb
+  const thumb = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.08, 0.04), fingerMat);
+  thumb.position.set(-0.085, 0.04, 0.07);
+  thumb.rotation.z = 0.4;
+  group.add(thumb);
+  return group;
 }
 
-export class VinylCardCharacter {
-  constructor(cfg = {}) {
-    this.config = {
-      name: 'hero',
-      outfit: 'civilian',
-      expression: 'neutral',
-      pose: 'idle',
-      facing: 1,
-      talking: false,
-      heldItem: null,
-      heldItemColor: null,
-      scale: 1.0,
-      // Deterministic per-character phase/blink derived from the name hash so
-      // every render is identical across page loads and arbitrary seeks.
-      phaseOffset: nameHash(cfg.name) * 6,
-      blinkPeriod: 3.1 + nameHash(cfg.name + 'blink') * 1.8,
-      lookX: 0,
-      lookY: 0,
-      lean: 0,
-      ...cfg,
-    };
-    // Effective (blended) state used for drawing.
-    this.eff = { ...this.config };
+// -----------------------------------------------------------------------------
+// Build a full 3D character
+// -----------------------------------------------------------------------------
+export function makeCharacter3D(cfg = {}) {
+  const {
+    name = 'hero',
+    outfit = 'civilian',
+    expression = 'neutral',
+    pose = 'idle',
+    facing = 1,
+    talking = false,
+    heldItem = null,
+    scale = 1.0,
+    phaseOffset = nameHash(name) * 6,
+  } = cfg;
 
-    this.canvas = document.createElement('canvas');
-    this.canvas.width = 512;
-    this.canvas.height = 512;
-    this.ctx = this.canvas.getContext('2d');
-    this.texture = new THREE.CanvasTexture(this.canvas);
-    this.texture.colorSpace = THREE.SRGBColorSpace;
+  const o = OUTFITS[outfit] || OUTFITS.civilian;
+  const headColor = o.head;
+  const coatColor = o.coat;
+  const vestColor = o.vest;
+  const bootColor = o.boot;
+  const gloveColor = o.glove;
 
-    const h = 2.68 * this.config.scale;
-    this.plane = new THREE.Mesh(
-      new THREE.PlaneGeometry(h, h),
-      new THREE.MeshBasicMaterial({ map: this.texture, transparent: true, alphaTest: 0.05, side: THREE.FrontSide })
+  const group = new THREE.Group();
+  group.name = name;
+
+  // Materials
+  const skinMat = new THREE.MeshToonMaterial({ color: headColor });
+  const coatMat = new THREE.MeshToonMaterial({ color: coatColor });
+  const vestMat = new THREE.MeshToonMaterial({ color: vestColor });
+  const bootMat = new THREE.MeshToonMaterial({ color: bootColor });
+  const gloveMat = new THREE.MeshToonMaterial({ color: gloveColor });
+  const inkMat = new THREE.MeshBasicMaterial({ color: INK });
+
+  // Shadow
+  const shadow = new THREE.Mesh(
+    new THREE.PlaneGeometry(0.8, 0.8),
+    new THREE.MeshBasicMaterial({ color: 0x1B1530, transparent: true, opacity: 0.4, depthWrite: false })
+  );
+  shadow.rotation.x = -Math.PI / 2;
+  shadow.position.y = 0.01;
+  group.add(shadow);
+
+  // Body (torso)
+  const body = new THREE.Mesh(
+    new THREE.BoxGeometry(0.45, 0.7, 0.28),
+    coatMat
+  );
+  body.position.y = 0.85;
+  body.castShadow = true;
+  addOutline(body, 0.025);
+  group.add(body);
+
+  // Vest (front panel)
+  const vest = new THREE.Mesh(
+    new THREE.BoxGeometry(0.34, 0.55, 0.29),
+    vestMat
+  );
+  vest.position.set(0, 0.85, 0.15);
+  vest.renderOrder = 2;
+  group.add(vest);
+
+  // Neck
+  const neck = new THREE.Mesh(
+    new THREE.BoxGeometry(0.14, 0.18, 0.14),
+    skinMat
+  );
+  neck.position.set(0, 1.32, 0);
+  group.add(neck);
+
+  // Head
+  const head = new THREE.Mesh(
+    new THREE.BoxGeometry(0.42, 0.42, 0.42),
+    skinMat
+  );
+  head.position.set(0, 1.52, 0);
+  head.castShadow = true;
+  addOutline(head, 0.03);
+  group.add(head);
+
+  // Face (canvas on front of head)
+  const face = getFace(group);
+  const faceGeo = new THREE.PlaneGeometry(0.4, 0.4);
+  const faceMat = new THREE.MeshBasicMaterial({ map: face.texture, transparent: true });
+  const faceMesh = new THREE.Mesh(faceGeo, faceMat);
+  faceMesh.position.set(0, 0, 0.215);
+  faceMesh.renderOrder = 3;
+  head.add(faceMesh);
+  drawFace(face, expression, talking, 0);
+  group.userData.face = face;
+
+  // Arms (shoulder → elbow → hand)
+  function makeArm(side) {
+    const armGroup = new THREE.Group();
+    armGroup.position.set(side * 0.28, 1.05, 0);
+
+    const upperArm = new THREE.Mesh(
+      new THREE.BoxGeometry(0.11, 0.34, 0.11),
+      coatMat
     );
-    // Front-facing vinyl card (no billboarding) so hand/world positions are
-    // deterministic in t and props parent cleanly. Facing is handled by scale.x.
-    this.plane.position.y = h * 0.48;
-    this.plane.rotation.y = 0;
+    upperArm.position.set(0, -0.17, 0);
+    upperArm.castShadow = true;
+    addOutline(upperArm, 0.025);
+    armGroup.add(upperArm);
 
-    const shadow = new THREE.Mesh(
-      new THREE.PlaneGeometry(1.45 * this.config.scale, 1.45 * this.config.scale),
-      new THREE.MeshBasicMaterial({ map: getSoftShadowTexture(), transparent: true, depthWrite: false })
+    const elbow = new THREE.Group();
+    elbow.position.set(0, -0.34, 0);
+    upperArm.add(elbow);
+
+    const lowerArm = new THREE.Mesh(
+      new THREE.BoxGeometry(0.1, 0.3, 0.1),
+      coatMat
     );
-    shadow.rotation.x = -Math.PI / 2;
-    shadow.position.y = 0.03;
+    lowerArm.position.set(0, -0.15, 0);
+    lowerArm.castShadow = true;
+    addOutline(lowerArm, 0.025);
+    elbow.add(lowerArm);
 
-    this.group = new THREE.Group();
-    this.group.add(shadow);
-    this.group.add(this.plane);
-    this.handCanvas = { '1': [0, 0], '-1': [0, 0] };
-    this.lastT = 0;
+    const wrist = new THREE.Group();
+    wrist.position.set(0, -0.3, 0);
+    lowerArm.add(wrist);
 
-    // Pose-blend segment (snapshot → target). Pure function of t.
-    this.seg = { active: false, t0: 0, t1: 0, from: null, to: null };
-    // Turn segment (facing flip). Pure function of t since flip.
-    this.turn = { active: false, t0: 0, dur: 0.18, from: 1, to: 1 };
-    this.currentTurn = this.config.facing >= 0 ? 1 : -1;
+    const hand = makeHand(gloveColor);
+    hand.position.set(0, -0.02, 0);
+    wrist.add(hand);
 
-    this.update(0, null, false);
+    armGroup.userData = { upperArm, elbow, lowerArm, wrist, hand, side };
+    return armGroup;
   }
 
-  cloneCfg(cfg) {
-    const out = {};
-    for (const k of Object.keys(cfg)) out[k] = cfg[k];
-    return out;
+  const leftArm = makeArm(-1);
+  const rightArm = makeArm(1);
+  group.add(leftArm);
+  group.add(rightArm);
+  group.userData.leftArm = leftArm;
+  group.userData.rightArm = rightArm;
+
+  // Legs (hip → knee → foot)
+  function makeLeg(side) {
+    const legGroup = new THREE.Group();
+    legGroup.position.set(side * 0.16, 0.45, 0);
+
+    const upperLeg = new THREE.Mesh(
+      new THREE.BoxGeometry(0.14, 0.42, 0.14),
+      coatMat
+    );
+    upperLeg.position.set(0, -0.21, 0);
+    upperLeg.castShadow = true;
+    addOutline(upperLeg, 0.025);
+    legGroup.add(upperLeg);
+
+    const knee = new THREE.Group();
+    knee.position.set(0, -0.42, 0);
+    upperLeg.add(knee);
+
+    const lowerLeg = new THREE.Mesh(
+      new THREE.BoxGeometry(0.13, 0.4, 0.13),
+      coatMat
+    );
+    lowerLeg.position.set(0, -0.2, 0);
+    lowerLeg.castShadow = true;
+    addOutline(lowerLeg, 0.025);
+    knee.add(lowerLeg);
+
+    const ankle = new THREE.Group();
+    ankle.position.set(0, -0.4, 0);
+    lowerLeg.add(ankle);
+
+    const foot = new THREE.Mesh(
+      new THREE.BoxGeometry(0.18, 0.1, 0.26),
+      bootMat
+    );
+    foot.position.set(0, -0.05, 0.08);
+    foot.castShadow = true;
+    addOutline(foot, 0.025);
+    ankle.add(foot);
+
+    legGroup.userData = { upperLeg, knee, lowerLeg, ankle, foot, side };
+    return legGroup;
   }
 
-  effectiveAt(t) {
-    if (!this.seg.active) return this.cloneCfg(this.config);
-    const s = clamp((t - this.seg.t0) / Math.max(this.seg.t1 - this.seg.t0, 1e-6), 0, 1);
-    return blendConfig(this.seg.from, this.seg.to, s);
-  }
+  const leftLeg = makeLeg(-1);
+  const rightLeg = makeLeg(1);
+  group.add(leftLeg);
+  group.add(rightLeg);
+  group.userData.leftLeg = leftLeg;
+  group.userData.rightLeg = rightLeg;
 
-  // Apply a state change at time t. Snapshots current effective state as 'from'
-  // so the blend is seek-order independent (pure function of t).
-  setState(st = {}, t = 0) {
-    const from = this.effectiveAt(t);
-    const to = { ...this.config, ...st };
-    const dur = blendDuration(st);
-    this.config = to;
-    this.seg = { active: dur > 0, t0: t, t1: t + dur, from, to: this.cloneCfg(to) };
-
-    if (st.facing !== undefined) {
-      const targetTurn = st.facing >= 0 ? 1 : -1;
-      if (targetTurn !== this.currentTurn) {
-        this.turn = { active: true, t0: t, dur: 0.18, from: this.currentTurn, to: targetTurn };
-      }
+  // Hat (simple)
+  if (o.hat && o.hat !== 'none') {
+    const hatMat = new THREE.MeshToonMaterial({ color: o.hatColor });
+    let hatMesh;
+    if (o.hat === 'brodie' || o.hat === 'pith') {
+      hatMesh = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.22, 0.22, 0.08, 12),
+        hatMat
+      );
+      hatMesh.position.set(0, 1.78, 0);
+    } else if (o.hat === 'beanie' || o.hat === 'cap') {
+      hatMesh = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.2, 0.18, 0.16, 12),
+        hatMat
+      );
+      hatMesh.position.set(0, 1.7, 0);
+    } else if (o.hat === 'fedora') {
+      hatMesh = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.24, 0.24, 0.1, 16),
+        hatMat
+      );
+      hatMesh.position.set(0, 1.8, 0);
+      const band = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.06, 0.26), new THREE.MeshBasicMaterial({ color: INK }));
+      band.position.set(0, 1.76, 0);
+      group.add(band);
+    } else if (o.hat === 'chef') {
+      hatMesh = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.22, 0.22, 0.3, 12),
+        hatMat
+      );
+      hatMesh.position.set(0, 1.9, 0);
+    } else {
+      hatMesh = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.2, 0.2, 0.1, 12),
+        hatMat
+      );
+      hatMesh.position.set(0, 1.75, 0);
     }
+    hatMesh.castShadow = true;
+    addOutline(hatMesh, 0.03);
+    head.add(hatMesh);
+    group.userData.hat = hatMesh;
   }
 
-  faceToward(targetX, t = this.lastT) {
-    const facing = targetX >= this.group.position.x ? 1 : -1;
-    if (facing !== this.config.facing) this.setState({ facing }, t);
+  // Scarf
+  if (o.scarf) {
+    const scarfMat = new THREE.MeshToonMaterial({ color: o.scarf });
+    const scarf = new THREE.Mesh(
+      new THREE.BoxGeometry(0.5, 0.18, 0.1),
+      scarfMat
+    );
+    scarf.position.set(0, 1.25, 0.16);
+    scarf.castShadow = true;
+    addOutline(scarf, 0.025);
+    group.add(scarf);
+    group.userData.scarf = scarf;
   }
 
-  // World-space position of a hand (canvas space → plane local → world).
-  // Deterministic in t because pose + group transform are deterministic in t.
-  handWorldPos(side) {
-    const h = 2.68 * (this.config.scale || 1);
-    const k = h / 512;
-    const hc = this.handCanvas[String(side)];
-    if (!hc) return this.group.position.clone();
-    const facingFlip = this.plane.scale.x < 0 ? -1 : 1;
-    const lx = (hc[0] - 256) * k * facingFlip;
-    const ly = (256 - hc[1]) * k;
-    return new THREE.Vector3(lx, ly + h * 0.48, 0).add(this.group.position);
-  }
+  // Held item (PropSprite → but as 3D mesh for v7)
+  const heldItemGroup = new THREE.Group();
+  heldItemGroup.position.set(0, -0.02, 0);
+  rightArm.userData.wrist.add(heldItemGroup);
+  group.userData.heldItemGroup = heldItemGroup;
+  group.userData.heldItem = heldItem;
+  group.userData.heldItemColor = null;
 
-  update(t, camera, isSpeaking = false) {
-    this.lastT = t;
-    const frameIdx = Math.round(t * FPS);
-    const bp = this.config.blinkPeriod;
-    const b = ((t + this.config.phaseOffset) % bp + bp) % bp;
-    const blink = b > bp - 0.2;
+  // Pose / expression state
+  group.userData.config = { name, outfit, expression, pose, facing, talking, heldItem, scale, phaseOffset };
+  group.userData.seg = { active: false, t0: 0, t1: 0, from: null, to: null };
+  group.userData.currentTurn = facing >= 0 ? 1 : -1;
+  group.userData.lastT = 0;
 
-    // Resolve effective (blended) config — pure function of t.
-    const eff = this.seg.active
-      ? blendConfig(this.seg.from, this.seg.to, clamp((t - this.seg.t0) / Math.max(this.seg.t1 - this.seg.t0, 1e-6), 0, 1))
-      : this.cloneCfg(this.config);
-    if (this.seg.active && t >= this.seg.t1) this.seg.active = false;
-    this.eff = eff;
-
-    // Deterministic paper turn (function of t since flip).
-    if (this.turn.active) {
-      const s = clamp((t - this.turn.t0) / this.turn.dur, 0, 1);
-      this.currentTurn = this.turn.from + (this.turn.to - this.turn.from) * easeInOutBack(s);
-      if (s >= 1) this.turn.active = false;
-    }
-    const mag = Math.max(0.08, Math.abs(this.currentTurn));
-    this.plane.scale.x = this.currentTurn >= 0 ? mag : -mag;
-
-    const pose = computePose(eff, t);
-    drawStickerCharacter(this.ctx, 512, 512, eff, pose, t, { blink, isSpeaking, frameIdx });
-    this.texture.needsUpdate = true;
-
-    // Cache hand canvas positions (right hand side=1, left side=-1).
-    const right = pose.arms.find((a) => a.side === 1);
-    const left = pose.arms.find((a) => a.side === -1);
-    this.handCanvas['1'] = right ? right.hand : [46, 258];
-    this.handCanvas['-1'] = left ? left.hand : [-46, 258];
-  }
+  return group;
 }
 
-function blendDuration(st) {
-  if (!st) return 0.12;
-  if (st.pose !== undefined) return 0.22;   // anticipation + settle on pose change
-  if (st.expression !== undefined) return 0.14;
-  if (st.facing !== undefined) return 0.18;  // paper turn
-  // heldItem snaps instantly so a hand-off never shows the prop in two hands.
-  if (st.heldItem !== undefined) return 0.0;
-  return 0.12;
-}
+// -----------------------------------------------------------------------------
+// Blend config (discrete + continuous)
+// -----------------------------------------------------------------------------
+const DISCRETE = ['pose', 'expression', 'outfit', 'heldItem', 'heldItemColor', 'facing', 'talking', 'hat', 'glasses', 'mustache'];
+const CONTINUOUS = ['lookX', 'lookY', 'lean', 'scale'];
 
-// blendConfig is used by VinylCardCharacter but defined after class; hoist via function declaration
 function blendConfig(from, to, s) {
   const out = {};
   for (const k of Object.keys(to)) {
@@ -1012,4 +522,402 @@ function blendConfig(from, to, s) {
     }
   }
   return out;
+}
+
+function blendDuration(st) {
+  if (!st) return 0.12;
+  if (st.pose !== undefined) return 0.22;
+  if (st.expression !== undefined) return 0.14;
+  if (st.facing !== undefined) return 0.20;
+  if (st.heldItem !== undefined) return 0.0;
+  return 0.12;
+}
+
+// -----------------------------------------------------------------------------
+// Compute pose — pure function of (config, t)
+// -----------------------------------------------------------------------------
+export function computePose3D(cfg, t) {
+  const pose = cfg.pose || 'idle';
+  const expr = cfg.expression || 'neutral';
+  const facing = cfg.facing >= 0 ? 1 : -1;
+  const isMoving = pose === 'walk' || pose === 'run' || pose === 'march';
+  const ph = cfg.phaseOffset || 0;
+
+  // Breath
+  const breath = 1 + 0.015 * Math.sin((t * 2 * Math.PI) / 2.7 + ph);
+  const sy = breath;
+  const sx = 1 / Math.sqrt(sy);
+
+  // Lean
+  const lean = cfg.lean ?? (
+    pose === 'run' ? 0.12 :
+    pose === 'give' ? 0.06 :
+    pose === 'kick' ? -0.08 :
+    pose === 'cheer' ? Math.sin(t * 6.5 + ph) * 0.04 :
+    pose === 'panic' ? Math.sin(t * 14 + ph) * 0.08 :
+    0.012 * Math.sin(t * 1.9 + ph)
+  );
+
+  // Gait
+  const gaitSpeed = pose === 'run' ? 2.6 : pose === 'march' ? 1.9 : 1.4;
+  const gaitPhase = ((t * gaitSpeed) % 1.0 + 1.0) % 1.0;
+  const strideAmt = pose === 'run' ? 0.28 : pose === 'march' ? 0.2 : 0.16;
+  const liftH = pose === 'run' ? 0.22 : pose === 'march' ? 0.18 : 0.12;
+  const bobAmt = pose === 'run' ? 0.14 : pose === 'march' ? 0.09 : 0;
+  const bob = isMoving
+    ? (pose === 'walk'
+       ? Math.abs(Math.sin(gaitPhase * Math.PI * 2)) * bobAmt + Math.abs(Math.sin(gaitPhase * Math.PI * 4)) * bobAmt * 0.5
+       : Math.abs(Math.sin(gaitPhase * Math.PI * 2)) * bobAmt)
+    : Math.sin(t * 2.2 + ph) * 0.025;
+
+  const p2 = gaitPhase * Math.PI * 2;
+  const leftPlanted = gaitPhase < 0.5;
+  const rightPlanted = !leftPlanted;
+  const leftLift = leftPlanted ? 0 : Math.sin((gaitPhase - 0.5) * 2 * Math.PI) * liftH;
+  const rightLift = rightPlanted ? 0 : Math.sin(gaitPhase * 2 * Math.PI) * liftH;
+
+  const leftFootZ = -Math.cos(p2) * strideAmt;
+  const rightFootZ = Math.cos(p2) * strideAmt;
+
+  // Arm counter-swing
+  let leftArmSwing, rightArmSwing, leftArmLift, rightArmLift;
+  if (pose === 'run' || pose === 'march') {
+    const swing = strideAmt * 1.1;
+    leftArmSwing = swing;
+    rightArmSwing = -swing;
+    leftArmLift = pose === 'run' ? 0.12 : 0;
+    rightArmLift = pose === 'run' ? -0.12 : 0;
+  } else if (pose === 'walk') {
+    const swing = strideAmt * 0.9;
+    leftArmSwing = swing;
+    rightArmSwing = -swing;
+    leftArmLift = Math.abs(Math.sin(gaitPhase * Math.PI * 2)) * 0.08;
+    rightArmLift = -Math.abs(Math.sin(gaitPhase * Math.PI * 2)) * 0.08;
+  } else if (pose === 'give') {
+    leftArmSwing = -0.15; rightArmSwing = 0.25;
+    leftArmLift = -0.05; rightArmLift = 0.05;
+  } else if (pose === 'receive') {
+    leftArmSwing = -0.12; rightArmSwing = 0.18;
+    leftArmLift = -0.04; rightArmLift = 0.06;
+  } else if (pose === 'hold') {
+    leftArmSwing = -0.14; rightArmSwing = 0.14;
+    leftArmLift = -0.04 + Math.sin(t * 2.4 + ph) * 0.02;
+    rightArmLift = 0.04;
+  } else if (pose === 'wave') {
+    leftArmSwing = -0.16; rightArmSwing = 0.3 + Math.sin(t * 7.5 + ph) * 0.15;
+    leftArmLift = -0.04; rightArmLift = -0.05 + Math.cos(t * 7.5 + ph) * 0.08;
+  } else if (pose === 'cheer') {
+    const pump = Math.sin(t * 6.5 + ph) * 0.15;
+    leftArmSwing = -0.25; rightArmSwing = 0.25;
+    leftArmLift = -0.1 + pump;
+    rightArmLift = -0.1 - pump;
+  } else if (pose === 'talk') {
+    const gest = Math.sin(t * 5.2 + ph) * 0.12;
+    leftArmSwing = -0.18 - gest * 0.5;
+    rightArmSwing = 0.18 + gest;
+    leftArmLift = -0.04; rightArmLift = 0.04;
+  } else if (pose === 'point') {
+    leftArmSwing = -0.14; rightArmSwing = 0.22;
+    leftArmLift = -0.04; rightArmLift = -0.02;
+  } else if (pose === 'panic') {
+    leftArmSwing = -0.25; rightArmSwing = 0.25;
+    leftArmLift = -0.1 + Math.sin(t * 14 + ph) * 0.1;
+    rightArmLift = -0.1 - Math.sin(t * 14 + ph) * 0.1;
+  } else {
+    const swayX = Math.sin(t * 2.1 + ph) * 0.04;
+    leftArmSwing = -0.12 + swayX;
+    rightArmSwing = 0.12 - swayX;
+    leftArmLift = 0; rightArmLift = 0;
+  }
+
+  // Head nod
+  const headNod = (cfg.talking === true || expr === 'laughing') ? Math.sin(t * 8 + ph) * 0.05 : Math.sin((t * 2 * Math.PI) / 3.4 + ph) * 0.03;
+  const headTurn = (cfg.lookX ?? 0) * 0.2;
+
+  return {
+    sx, sy, lean, breath,
+    bob, leftFootZ, rightFootZ, leftLift, rightLift,
+    leftArmSwing, rightArmSwing, leftArmLift, rightArmLift,
+    headNod, headTurn,
+    isMoving, gaitPhase,
+  };
+}
+
+// -----------------------------------------------------------------------------
+// Apply pose to character group
+// -----------------------------------------------------------------------------
+export function applyPose3D(group, cfg, t, isSpeaking) {
+  if (!cfg) return;
+
+  // Update face
+  const face = group.userData.face;
+  if (face) {
+    const frameIdx = Math.round(t * FPS);
+    drawFace(face, cfg.expression, isSpeaking, frameIdx, cfg.lookX || 0, cfg.lookY || 0);
+  }
+
+  const pose = computePose3D(cfg, t);
+
+  // Body squash/stretch + lean
+  group.scale.set(pose.sx, pose.sy, 1);
+  group.rotation.z = pose.lean;
+  group.position.y = pose.bob;
+
+  // Head nod + turn
+  const head = group.children.find(c => c.name === 'head') || group.children[5];
+  if (head) {
+    head.rotation.x = pose.headNod;
+    head.rotation.y = pose.headTurn;
+  }
+
+  // Arms
+  for (const arm of [group.userData.leftArm, group.userData.rightArm]) {
+    if (!arm) continue;
+    const side = arm.userData.side;
+    const isRight = side === 1;
+    const swing = isRight ? pose.rightArmSwing : pose.leftArmSwing;
+    const lift = isRight ? pose.rightArmLift : pose.leftArmLift;
+
+    // Shoulder rotation
+    arm.rotation.z = swing * 0.6;
+    arm.rotation.x = lift * 0.8;
+
+    // Elbow bend (pose-dependent)
+    const elbow = arm.userData.elbow;
+    const wrist = arm.userData.wrist;
+    const hand = arm.userData.hand;
+
+    let elbowBend = 0;
+    let wristRot = 0;
+    if (isRight && cfg.pose === 'hold' && cfg.heldItem) {
+      elbowBend = 0.5;
+      wristRot = -0.3;
+    } else if (!isRight && cfg.pose === 'hold' && cfg.heldItem) {
+      elbowBend = 0.5;
+      wristRot = 0.3;
+    } else if (cfg.pose === 'run' || cfg.pose === 'march') {
+      elbowBend = 0.8;
+    } else if (cfg.pose === 'give' && isRight) {
+      elbowBend = 0.6;
+      wristRot = -0.2;
+    } else if (cfg.pose === 'receive' && isRight) {
+      elbowBend = 0.6;
+      wristRot = 0.2;
+    } else if (cfg.pose === 'wave' && isRight) {
+      elbowBend = 0.4;
+    } else if (cfg.pose === 'cheer') {
+      elbowBend = 0.5;
+    } else if (cfg.pose === 'talk') {
+      elbowBend = 0.4;
+    } else if (cfg.pose === 'point' && isRight) {
+      elbowBend = 0.1;
+      wristRot = 0.5;
+    } else {
+      elbowBend = 0.3;
+    }
+
+    elbow.rotation.z = elbowBend;
+    wrist.rotation.z = wristRot;
+
+    // Hand rotation (follow arm)
+    hand.rotation.z = -wristRot * 0.5;
+  }
+
+  // Legs
+  for (const leg of [group.userData.leftLeg, group.userData.rightLeg]) {
+    if (!leg) continue;
+    const side = leg.userData.side;
+    const isRight = side === 1;
+    const footZ = isRight ? pose.rightFootZ : pose.leftFootZ;
+    const lift = isRight ? pose.rightLift : pose.leftLift;
+    const gaitSpeed = cfg.pose === 'run' ? 2.6 : cfg.pose === 'march' ? 1.9 : 1.4;
+    const gaitPhase = ((t * gaitSpeed) % 1.0 + 1.0) % 1.0;
+    const planted = isRight ? gaitPhase >= 0.5 : gaitPhase < 0.5;
+
+    leg.position.z = footZ;
+    leg.position.y = -lift;
+
+    const upperLeg = leg.userData.upperLeg;
+    const knee = leg.userData.knee;
+    const ankle = leg.userData.ankle;
+    const foot = leg.userData.foot;
+
+    // Hip swing
+    upperLeg.rotation.x = planted ? 0 : -0.3;
+    upperLeg.rotation.z = side * 0.1;
+
+    // Knee bend
+    let kneeBend = planted ? 0 : 0.8;
+    if (cfg.pose === 'run') kneeBend = planted ? 0 : 1.2;
+    if (cfg.pose === 'march') kneeBend = planted ? 0 : 0.6;
+    knee.rotation.x = kneeBend;
+
+    // Ankle (foot roll when walking)
+    let ankleRot = 0;
+    if (!planted && cfg.pose === 'walk') ankleRot = 0.3;
+    ankle.rotation.x = ankleRot;
+
+    // Foot flat on ground
+    foot.rotation.x = 0;
+  }
+
+  // Turn (body rotation)
+  group.rotation.y = (cfg.facing >= 0 ? 0 : Math.PI);
+
+  // Held item visibility
+  const hit = group.userData.heldItemGroup;
+  if (hit) {
+    hit.visible = !!cfg.heldItem;
+  }
+
+  return pose;
+}
+
+// -----------------------------------------------------------------------------
+// State change (snapshot → target, pure function of t)
+// -----------------------------------------------------------------------------
+export function setState3D(group, st = {}, t = 0) {
+  const cfg = group.userData.config;
+  if (!cfg) return;
+  const from = { ...cfg };
+  const to = { ...cfg, ...st };
+  const dur = blendDuration(st);
+  group.userData.config = to;
+  group.userData.seg = { active: dur > 0, t0: t, t1: t + dur, from, to };
+  if (st.facing !== undefined) {
+    group.userData.currentTurn = st.facing >= 0 ? 1 : -1;
+  }
+}
+
+// -----------------------------------------------------------------------------
+// Get effective config at time t
+// -----------------------------------------------------------------------------
+export function getEffectiveConfig3D(group, t) {
+  const cfg = group.userData.config;
+  const seg = group.userData.seg;
+  if (!seg.active) return cfg;
+  const s = clamp((t - seg.t0) / Math.max(seg.t1 - seg.t0, 1e-6), 0, 1);
+  return blendConfig(seg.from, seg.to, s);
+}
+
+// -----------------------------------------------------------------------------
+// Hand world position (for prop attachment / hand-off)
+// -----------------------------------------------------------------------------
+export function handWorldPos3D(group, side) {
+  const arm = side === 1 ? group.userData.rightArm : group.userData.leftArm;
+  if (!arm || !arm.userData.hand) return group.position.clone();
+  const hand = arm.userData.hand;
+  const worldPos = new THREE.Vector3();
+  hand.getWorldPosition(worldPos);
+  return worldPos;
+}
+
+// -----------------------------------------------------------------------------
+// Create 3D prop mesh (for held items)
+// -----------------------------------------------------------------------------
+export function makeProp3D(item, color = null) {
+  const group = new THREE.Group();
+  const ink = 0x1B1530;
+
+  if (item === 'lantern') {
+    const body = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.08, 0.08, 0.2, 12),
+      new THREE.MeshToonMaterial({ color: 0x3B314F })
+    );
+    body.position.y = 0;
+    group.add(body);
+    const light = new THREE.Mesh(
+      new THREE.SphereGeometry(0.06, 8, 8),
+      new THREE.MeshBasicMaterial({ color: color || 0xFFE082 })
+    );
+    light.position.y = 0.1;
+    group.add(light);
+    const handle = new THREE.Mesh(
+      new THREE.BoxGeometry(0.02, 0.12, 0.02),
+      new THREE.MeshBasicMaterial({ color: 0x3B314F })
+    );
+    handle.position.set(0, 0.16, 0);
+    group.add(handle);
+  } else if (item === 'coin') {
+    const coin = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.09, 0.02, 0.09, 16),
+      new THREE.MeshToonMaterial({ color: 0xFFCA28 })
+    );
+    coin.rotation.x = Math.PI / 2;
+    group.add(coin);
+  } else if (item === 'letter' || item === 'paper') {
+    const paper = new THREE.Mesh(
+      new THREE.BoxGeometry(0.16, 0.22, 0.02),
+      new THREE.MeshToonMaterial({ color: 0xFFF7E0 })
+    );
+    paper.rotation.z = 0.1;
+    group.add(paper);
+    const seal = new THREE.Mesh(
+      new THREE.SphereGeometry(0.03, 8, 8),
+      new THREE.MeshBasicMaterial({ color: 0xD64545 })
+    );
+    seal.position.set(0.04, 0.06, 0.015);
+    group.add(seal);
+  } else if (item === 'apple') {
+    const apple = new THREE.Mesh(
+      new THREE.SphereGeometry(0.08, 12, 12),
+      new THREE.MeshToonMaterial({ color: color || 0xE03131 })
+    );
+    group.add(apple);
+    const stem = new THREE.Mesh(
+      new THREE.BoxGeometry(0.02, 0.04, 0.02),
+      new THREE.MeshBasicMaterial({ color: 0x5C3A21 })
+    );
+    stem.position.set(0, 0.07, 0);
+    group.add(stem);
+    const leaf = new THREE.Mesh(
+      new THREE.SphereGeometry(0.03, 8, 8),
+      new THREE.MeshToonMaterial({ color: 0x40C057 })
+    );
+    leaf.position.set(0.04, 0.08, 0);
+    group.add(leaf);
+  } else if (item === 'book') {
+    const book = new THREE.Mesh(
+      new THREE.BoxGeometry(0.16, 0.24, 0.04),
+      new THREE.MeshToonMaterial({ color: color || 0x3B5BDB })
+    );
+    book.rotation.z = 0.05;
+    group.add(book);
+  } else if (item === 'flashlight') {
+    const body = new THREE.Mesh(
+      new THREE.BoxGeometry(0.07, 0.07, 0.2),
+      new THREE.MeshToonMaterial({ color: 0x495057 })
+    );
+    body.position.z = 0.1;
+    group.add(body);
+    const lens = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.07, 0.07, 0.04, 10),
+      new THREE.MeshBasicMaterial({ color: 0xFFE066 })
+    );
+    lens.position.z = 0.22;
+    group.add(lens);
+  } else if (item === 'key') {
+    const head = new THREE.Mesh(
+      new THREE.SphereGeometry(0.05, 8, 8),
+      new THREE.MeshToonMaterial({ color: 0xF4B942 })
+    );
+    head.position.set(0.04, 0, 0);
+    group.add(head);
+    const blade = new THREE.Mesh(
+      new THREE.BoxGeometry(0.1, 0.02, 0.02),
+      new THREE.MeshToonMaterial({ color: 0xF4B942 })
+    );
+    blade.position.set(0.1, 0, 0);
+    group.add(blade);
+  } else {
+    // Default: colored sphere
+    const def = new THREE.Mesh(
+      new THREE.SphereGeometry(0.07, 12, 12),
+      new THREE.MeshToonMaterial({ color: color || 0xFFD43B })
+    );
+    group.add(def);
+  }
+
+  group.position.set(0, 0, 0);
+  return group;
 }

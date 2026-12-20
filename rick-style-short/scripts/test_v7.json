@@ -1,0 +1,52 @@
+{
+  "slug": "test-v7",
+  "title": "V7 Feature Test — Everything in 7 Seconds",
+  "true_event": false,
+  "language": "en",
+  "voice": "en-US-GuyNeural",
+  "biome": "harbor_deck",
+  "mood": "emerald_storm",
+  "seed": 421,
+  "signText": "TEST DOCK",
+  "duration": 7.0,
+  "shots": [
+    {
+      "start": 0.0,
+      "end": 4.0,
+      "sceneModule": "./scenes/test_v7/shot_01_boat_action.js",
+      "mood": "emerald_storm",
+      "characters": [
+        { "name": "hero", "pos": [0, 0, -0.4], "outfit": "sailor", "pose": "run", "expression": "scared", "scale": 1.0 },
+        { "name": "sidekick", "pos": [1.6, 0, -0.9], "outfit": "civilian", "pose": "idle", "expression": "worried", "scale": 1.0, "heldItem": "lantern" }
+      ],
+      "cameraMove": {
+        "kind": "push",
+        "start": { "pos": [1.2, 2.6, 7.6], "target": [0.0, 0.9, -1.4], "fov": 46 },
+        "end": { "pos": [0.4, 2.2, 5.0], "target": [0.0, 0.8, -1.2], "fov": 38 },
+        "ease": "smootherstep"
+      }
+    },
+    {
+      "start": 4.0,
+      "end": 7.0,
+      "sceneModule": "./scenes/test_v7/shot_02_ground_action.js",
+      "mood": "amber_sunset",
+      "characters": [
+        { "name": "hero", "pos": [0, 0, -0.4], "outfit": "sailor", "pose": "walk", "expression": "determined", "scale": 1.0, "heldItem": "lantern" },
+        { "name": "sidekick", "pos": [1.5, 0, -0.9], "outfit": "civilian", "pose": "walk", "expression": "happy", "scale": 1.0 }
+      ],
+      "cameraMove": {
+        "kind": "pan",
+        "start": { "pos": [-1.4, 2.6, 7.2], "target": [0.2, 1.0, -1.4], "fov": 44 },
+        "end": { "pos": [0.0, 2.0, 4.8], "target": [0.6, 0.9, -1.2], "fov": 36 },
+        "ease": "smootherstep"
+      }
+    }
+  ],
+  "lines": [
+    { "text": "Quick, take the lantern!", "emotion": "scared", "speaker": "sidekick", "pause_after": 0.14 },
+    { "text": "I have it!", "emotion": "determined", "speaker": "hero", "pause_after": 0.12 },
+    { "text": "Now run!", "emotion": "tense", "speaker": "hero", "pause_after": 0.14 },
+    { "text": "We escaped!", "emotion": "triumphant", "speaker": "hero", "pause_after": 0.2 }
+  ]
+}
