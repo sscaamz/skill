@@ -1,0 +1,122 @@
+{
+  "slug": "demo-handoff",
+  "title": "The Lantern That Won the Storm",
+  "true_event": true,
+  "language": "en",
+  "voice": "en-US-GuyNeural",
+  "biome": "harbor_deck",
+  "mood": "cobalt_night",
+  "seed": 421,
+  "signText": "LIGHTHOUSE PIER",
+  "shots": [
+    {
+      "start": 0.0,
+      "end": 12.0,
+      "sceneModule": "./scenes/demo_handoff/shot_01_storm_deck.js",
+      "mood": "emerald_storm",
+      "characters": [
+        { "name": "captain", "pos": [0, 0, -0.4], "outfit": "sailor", "pose": "hold", "expression": "scared", "heldItem": "lantern", "scale": 0.95 },
+        { "name": "mate", "pos": [1.6, 0, -0.9], "outfit": "civilian", "pose": "idle", "expression": "worried", "scale": 0.9 }
+      ],
+      "cameraKeyframes": [
+        { "t": 0.0, "pos": [1.2, 2.6, 7.6], "target": [0.0, 0.9, -1.4], "fov": 46 },
+        { "t": 0.5, "pos": [-1.0, 3.0, 6.2], "target": [0.2, 1.0, -1.6], "fov": 42 },
+        { "t": 1.0, "pos": [0.4, 2.2, 5.0], "target": [0.0, 0.8, -1.2], "fov": 38 }
+      ]
+    },
+    {
+      "start": 12.0,
+      "end": 20.0,
+      "sceneModule": "./scenes/demo_handoff/shot_02_lantern_pass.js",
+      "mood": "cobalt_night",
+      "characters": [
+        { "name": "captain", "pos": [0, 0, -0.4], "outfit": "sailor", "pose": "give", "expression": "determined", "heldItem": "lantern", "scale": 0.95 },
+        { "name": "mate", "pos": [1.7, 0, -0.9], "outfit": "civilian", "pose": "receive", "expression": "worried", "heldItem": null, "scale": 0.9 }
+      ],
+      "cameraKeyframes": [
+        { "t": 0.0, "pos": [0.6, 2.2, 6.4], "target": [0.6, 0.9, -1.2], "fov": 44 },
+        { "t": 0.5, "pos": [-0.8, 2.6, 5.4], "target": [1.0, 1.0, -1.4], "fov": 40 },
+        { "t": 1.0, "pos": [0.2, 2.0, 4.6], "target": [1.0, 0.9, -1.0], "fov": 36 }
+      ]
+    },
+    {
+      "start": 20.0,
+      "end": 29.0,
+      "sceneModule": "./scenes/demo_handoff/shot_03_beam_fog.js",
+      "mood": "lantern_interior",
+      "characters": [
+        { "name": "captain", "pos": [-1.4, 0, -0.6], "outfit": "sailor", "pose": "idle", "expression": "relieved", "scale": 0.95 },
+        { "name": "mate", "pos": [1.4, 0, -0.6], "outfit": "civilian", "pose": "hold", "expression": "determined", "heldItem": "lantern", "scale": 0.9 }
+      ],
+      "cameraKeyframes": [
+        { "t": 0.0, "pos": [-0.2, 2.4, 6.8], "target": [0.8, 0.9, -1.4], "fov": 46 },
+        { "t": 0.5, "pos": [1.6, 2.0, 5.6], "target": [1.4, 1.0, -1.6], "fov": 40 },
+        { "t": 1.0, "pos": [0.8, 1.8, 4.8], "target": [1.4, 0.9, -1.2], "fov": 36 }
+      ]
+    },
+    {
+      "start": 29.0,
+      "end": 39.0,
+      "sceneModule": "./scenes/demo_handoff/shot_04_calm_coast.js",
+      "mood": "amber_sunset",
+      "characters": [
+        { "name": "captain", "pos": [0, 0, -0.4], "outfit": "sailor", "pose": "talk", "expression": "happy", "scale": 0.95 },
+        { "name": "mate", "pos": [1.5, 0, -0.9], "outfit": "civilian", "pose": "idle", "expression": "happy", "heldItem": "lantern", "scale": 0.9 }
+      ],
+      "cameraKeyframes": [
+        { "t": 0.0, "pos": [-1.4, 2.6, 7.2], "target": [0.2, 1.0, -1.4], "fov": 44 },
+        { "t": 0.5, "pos": [1.0, 2.2, 5.8], "target": [0.8, 1.0, -1.6], "fov": 40 },
+        { "t": 1.0, "pos": [0.0, 2.0, 4.8], "target": [0.6, 0.9, -1.2], "fov": 36 }
+      ]
+    },
+    {
+      "start": 39.0,
+      "end": 48.0,
+      "sceneModule": "./scenes/demo_handoff/shot_05_tower_context.js",
+      "mood": "cobalt_night",
+      "characters": [
+        { "name": "captain", "pos": [-2.2, 0, 0.6], "outfit": "sailor", "pose": "point", "expression": "tense", "scale": 0.95 },
+        { "name": "mate", "pos": [-0.6, 0, 0.0], "outfit": "civilian", "pose": "idle", "expression": "worried", "scale": 0.9 }
+      ],
+      "cameraKeyframes": [
+        { "t": 0.0, "pos": [-4.0, 3.2, 8.2], "target": [-1.2, 2.2, -0.8], "fov": 46 },
+        { "t": 0.5, "pos": [-2.2, 3.6, 6.6], "target": [-1.0, 2.6, -1.2], "fov": 42 },
+        { "t": 1.0, "pos": [-1.4, 3.0, 5.4], "target": [-1.0, 2.4, -1.0], "fov": 38 }
+      ]
+    },
+    {
+      "start": 48.0,
+      "end": 61.0,
+      "sceneModule": "./scenes/demo_handoff/shot_06_mirror_payoff.js",
+      "mood": "golden_payoff",
+      "characters": [
+        { "name": "captain", "pos": [0, 0, -0.4], "outfit": "sailor", "pose": "cheer", "expression": "triumphant", "scale": 0.95 },
+        { "name": "mate", "pos": [1.6, 0, -0.9], "outfit": "civilian", "pose": "wave", "expression": "happy", "scale": 0.9 }
+      ],
+      "cameraKeyframes": [
+        { "t": 0.0, "pos": [1.0, 2.4, 7.0], "target": [0.4, 1.0, -1.4], "fov": 46 },
+        { "t": 0.5, "pos": [-0.6, 2.8, 5.6], "target": [0.6, 1.0, -1.6], "fov": 40 },
+        { "t": 1.0, "pos": [0.0, 2.2, 4.6], "target": [0.4, 0.9, -1.2], "fov": 34 }
+      ]
+    }
+  ],
+  "lines": [
+    { "text": "In October 1912, two lighthouse keepers rowed straight into a storm that had already sunk three ships.", "emotion": "tense", "pause_after": 0.14 },
+    { "text": "The engine died. The oars snapped. All they had left was a single oil lantern and each other.", "emotion": "scared", "pause_after": 0.14 },
+    { "text": "Wave after wave slammed the deck, black water pouring over the rails.", "emotion": "tense", "pause_after": 0.12 },
+    { "text": "Pass me the lantern — quick!", "emotion": "excited", "speaker": "captain", "pause_after": 0.12, "states": { "captain": { "expression": "determined", "pose": "give" }, "mate": { "expression": "worried", "pose": "receive" } } },
+    { "text": "He passed it hand to hand through the spray, and for one second the flame almost died.", "emotion": "curious", "pause_after": 0.14 },
+    { "text": "I have got it, captain!", "emotion": "triumphant", "speaker": "mate", "pause_after": 0.12, "states": { "mate": { "expression": "triumphant", "pose": "hold", "heldItem": "lantern" }, "captain": { "expression": "relieved", "pose": "idle", "heldItem": null } } },
+    { "text": "The beam punched through the fog like a knife, and the coast appeared through the rain.", "emotion": "warm", "pause_after": 0.14 },
+    { "text": "You see, they did not reach the shore because the storm let up.", "emotion": "dramatic", "pause_after": 0.16 },
+    { "text": "They reached it because one small light gave them something to steer by.", "emotion": "warm", "pause_after": 0.14 },
+    { "text": "Light travels farther than fear.", "emotion": "deadpan", "pause_after": 0.14 },
+    { "text": "Sometimes one small flame is enough.", "emotion": "triumphant", "pause_after": 0.16 },
+    { "text": "Back at the tower, the lens had cracked hours before — no light, no warning, just rocks waiting.", "emotion": "tense", "pause_after": 0.14 },
+    { "text": "The keepers knew the next ship would break unless someone carried a light through the storm.", "emotion": "determined", "pause_after": 0.14 },
+    { "text": "So they rowed — not because it was safe, but because someone had to.", "emotion": "dramatic", "pause_after": 0.16 },
+    { "text": "No engine. No oars. Just light.", "emotion": "deadpan", "pause_after": 0.12 },
+    { "text": "And two keepers who refused to let the dark win.", "emotion": "triumphant", "pause_after": 0.16 },
+    { "text": "That night, the sea did not win.", "emotion": "triumphant", "pause_after": 0.2 }
+  ]
+}

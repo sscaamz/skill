@@ -1,0 +1,74 @@
+{
+  "skill_name": "rick-style-short",
+  "edition": "electric-storybook-cpu-linux",
+  "target_hardware": {
+    "cpu": "AMD EPYC 2 cores (1 thread each)",
+    "ram_gb": 8,
+    "usable_ram_gb": 7.5,
+    "swap_gb": 4,
+    "gpu": "none (CPU-only SwiftShader WebGL)",
+    "os": "linux-x86_64",
+    "max_workers": 1,
+    "batch_frames": 96
+  },
+  "style": {
+    "name": "Electric Storybook / Painted Vinyl-Card Diorama",
+    "ink_color": "#1B1530",
+    "head_color": "#FFF8EB",
+    "cheek_blush": "rgba(255, 130, 120, 0.36)",
+    "shadow_tint_cool": "#2A1F4D",
+    "shadow_tint_night": "#1F2F56",
+    "no_pure_black": true,
+    "caption_text": "#FFFFFF",
+    "caption_active_word": "#FFCA28",
+    "caption_stroke": "#1B1530",
+    "caption_y_ratio": 0.70,
+    "bloom_practicals": true,
+    "atmospheric_particles": true
+  },
+  "measured_targets": {
+    "duration_s": { "target": 60, "min": 55, "max": 66 },
+    "words": { "target": 225, "min": 200, "max": 245 },
+    "wps": { "target": 3.7, "min": 3.6, "max": 3.8 },
+    "speech_start_s": 0.0,
+    "speech_end_gap_s": { "target": 0.64, "min": 0.5, "max": 0.95 },
+    "framings_per_min": { "target": 24.3, "min": 20.0, "max": 28.0 },
+    "median_framing_s": { "target": 2.1, "min": 1.8, "max": 2.5 },
+    "max_framing_s": 6.0,
+    "distinct_settings_min": 6,
+    "light_states_min": 2,
+    "loudness_lufs": { "target": -14.0, "min": -15.0, "max": -14.0 },
+    "lra_max": 3.0,
+    "true_peak_max_dbtp": -1.0,
+    "hsv_brightness": { "target": 152, "min": 130, "max": 170 },
+    "hsv_saturation": { "target": 109, "min": 95, "max": 130 }
+  },
+  "animation_24fps": {
+    "blink_frames": [4, 6],
+    "blink_interval_s": [2.0, 5.0],
+    "head_turn_frames": [6, 10],
+    "arm_gesture_frames": [8, 14],
+    "walk_step_frames": 12,
+    "camera_ease_min_frames": 12,
+    "mouth_chatter_twos": 2,
+    "squash_landing_pct": [10, 25],
+    "moving_hold_sine_periods_s": [2.7, 4.1],
+    "camera_spring_halflife_s": 0.35,
+    "max_normal_speed_fw_s": 0.3,
+    "max_swoop_speed_fw_s": 0.6
+  },
+  "render_presets": {
+    "clay": { "width": 540, "height": 960, "fps": 1, "samples": 4 },
+    "still": { "width": 720, "height": 1280, "fps": 1, "samples": 4 },
+    "animatic": { "width": 540, "height": 960, "fps": 12 },
+    "final": { "width": 720, "height": 1280, "fps": 24 },
+    "hd": { "width": 1080, "height": 1920, "fps": 24 }
+  },
+  "tts": {
+    "default_engine": "edge",
+    "default_voice_en": "en-US-GuyNeural",
+    "default_voice_ar": "ar-AE-HamdanNeural",
+    "optional_local_cpu": "chatterbox-nano",
+    "optional_free_api": "gemini"
+  }
+}

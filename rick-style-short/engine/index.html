@@ -1,0 +1,328 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>rick-style-short (v5) — Story-Driven Animated Scene Engine</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body { width: 100%; height: 100%; overflow: hidden; background: #1B1530; }
+    #stage { position: relative; overflow: hidden; }
+    #stage canvas { display: block; width: 100%; height: 100%; }
+  </style>
+  <script type="importmap">
+    { "imports": { "three": "./node_modules/three/build/three.module.js" } }
+  </script>
+</head>
+<body>
+  <div id="stage"></div>
+  <script type="module">
+    import * as THREE from 'three';
+    import * as paint from './layers/paint.js';
+    import * as light from './layers/light.js';
+    import * as shapes from './layers/shapes.js';
+    import { buildDioramaWorld } from './layers/world.js';
+    import { VinylCardCharacter, PropSprite } from './layers/characters.js';
+    import { StorybookCameraRig } from './layers/camera.js';
+    import { applyColorGrade, createCaptions } from './layers/color.js';
+
+    const params = new URLSearchParams(window.location.search);
+    const mode = params.get('mode') || 'final';
+    const clayMode = mode === 'clay';
+    const w = parseInt(params.get('w') || '720', 10);
+    const h = parseInt(params.get('h') || '1280', 10);
+
+    const stage = document.getElementById('stage');
+    stage.style.width = `${w}px`;
+    stage.style.height = `${h}px`;
+
+    const renderer = new THREE.WebGLRenderer({ antialias: mode !== 'animatic', preserveDrawingBuffer: true });
+    renderer.setSize(w, h);
+    renderer.setPixelRatio(1);
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    renderer.outputColorSpace = THREE.SRGBColorSpace;
+    stage.appendChild(renderer.domElement);
+
+    const scene = new THREE.Scene();
+    const camera = new THREE.PerspectiveCamera(44, w / h, 0.1, 200);
+
+    let story = null;
+    let shots = [];
+    let activeShotIdx = -1;
+    let activeBuilt = null;
+    let activeChars = [];
+    let activeRig = null;
+    let capLayer = null;
+    const moduleCache = new Map();
+
+    // ------------------------------------------------------------------
+    // Prop hand-off system: props arc from hand A → hand B along a clean arc.
+    // ------------------------------------------------------------------
+    const transits = []; // { sprite, fromChar, toChar, t0, t1, arcHeight, done }
+
+    function startTransit({ item, fromChar, fromSide = 1, toChar, toSide = 1, t0, t1, arcHeight = 1.4, color }) {
+      if (t1 <= t0) return;
+      const sprite = new PropSprite({ item, size: 1.1, color });
+      sprite.update(t0);
+      scene.add(sprite.sprite);
+      transits.push({ sprite, fromChar, fromSide, toChar, toSide, t0, t1, arcHeight, color, item });
+    }
+
+    function updateTransits(t) {
+      for (const tr of transits) {
+        const u = clamp((t - tr.t0) / (tr.t1 - tr.t0), 0, 1);
+        const eu = Math.sin(u * Math.PI); // arc hump
+        const p0 = tr.fromChar ? tr.fromChar.handWorldPos(tr.fromSide) : new THREE.Vector3(0, 0, 0);
+        const p1 = tr.toChar ? tr.toChar.handWorldPos(tr.toSide) : new THREE.Vector3(0, 0, 0);
+        const pos = new THREE.Vector3().lerpVectors(p0, p1, u);
+        pos.y += eu * tr.arcHeight;
+        tr.sprite.sprite.position.copy(pos);
+        tr.sprite.update(t);
+        tr.sprite.sprite.visible = t >= tr.t0 && t <= tr.t1;
+      }
+    }
+
+    // ------------------------------------------------------------------
+    // Helpers
+    // ------------------------------------------------------------------
+    function clamp(v, lo, hi) { return Math.max(lo, Math.min(hi, v)); }
+
+    function makeCharacter(cfg = {}, idx = 0) {
+      const ch = new VinylCardCharacter({ ...cfg, phaseOffset: cfg.phaseOffset ?? idx * 1.7 });
+      if (cfg.pos) ch.group.position.set(...cfg.pos);
+      scene.add(ch.group);
+      activeChars.push(ch);
+      return ch;
+    }
+
+    /**
+     * attachToParent — lock `child` to `parent`'s local offset every frame.
+     * Use for characters/props riding boats, carts, platforms, elevators, trains.
+     * opts.inheritRotation (default false) also copies parent rotation.
+     */
+    function attachToParent(child, parent, localOffset = [0, 0, 0], opts = {}) {
+      const offset = new THREE.Vector3(...localOffset);
+      return {
+        update(t) {
+          if (!parent || !parent.isObject3D) return;
+          parent.updateMatrixWorld();
+          offset.copy(new THREE.Vector3(...localOffset));
+          parent.localToWorld(offset);
+          child.position.copy(offset);
+          if (opts.inheritRotation) child.rotation.copy(parent.rotation);
+        },
+      };
+    }
+
+    /**
+     * attachLightBeam — lock a bloom cone to a flashlight/lamp/spotlight.
+     * See light.attachLightBeam. Returns { group, update(t) }.
+     */
+    function attachLightBeam(sourceObj, targetOrDir, opts = {}) {
+      const beam = light.attachLightBeam(sourceObj, targetOrDir, opts);
+      scene.add(beam.group);
+      return {
+        group: beam.group,
+        update(t) { beam.update(t); },
+      };
+    }
+
+    /**
+     * groundAtY — snap an object's contact point to a world Y so feet / props
+     * never float or sink. contactY is the object's local contact height (e.g. 0.03 for a
+     * character shadow, 0 for a prop sitting on its base).
+     */
+    function groundAtY(object, groundY, contactY = 0) {
+      if (!object || !object.isObject3D) return;
+      object.position.y = groundY - contactY;
+    }
+
+    function buildShotList(data) {
+      if (Array.isArray(data.shots) && data.shots.length > 0) return data.shots;
+      return [{
+        start: 0,
+        end: Math.max(0.1, data.duration || 15),
+        biome: data.biome || 'autumn_valley',
+        mood: data.mood || 'warm_day',
+        signText: data.signText || null,
+        seed: data.seed || 77,
+        characters: data.characters || [],
+        cameraKeyframes: data.cameraKeyframes || [],
+      }];
+    }
+
+    async function preloadShotModules(list) {
+      for (const sh of list) {
+        if (sh.sceneModule && !moduleCache.has(sh.sceneModule)) {
+          const mod = await import(sh.sceneModule);
+          moduleCache.set(sh.sceneModule, mod);
+        }
+      }
+    }
+
+    /**
+     * State precedence (deterministic, evaluated at t):
+     *   shot.states   -> shot-level defaults (whole shot)
+     *   beat.states   -> beat-level overrides (only inside [beat.start, beat.end])
+     * Latest matching beat wins; changes are handed to characters via setState(..., t)
+     * which blends pose-to-pose smoothly. Clean reset happens on every shot change
+     * because activateShot rebuilds characters.
+     */
+    function findActiveBeat(t) {
+      if (!Array.isArray(story.beats)) return null;
+      let latest = null;
+      for (const b of story.beats) {
+        if (t >= b.start && t <= b.end) latest = b;
+      }
+      return latest;
+    }
+
+    function applyShotStates(t) {
+      const sh = shots[activeShotIdx];
+      if (!sh) return;
+      const beat = findActiveBeat(t);
+      const target = {};
+      if (sh.states) Object.assign(target, sh.states);
+      if (beat && beat.states) Object.assign(target, beat.states);
+      if (!target || Object.keys(target).length === 0) return;
+      const names = Object.keys(target);
+      for (const ch of activeChars) {
+        const name = ch.config.name;
+        if (names.includes(name)) {
+          ch.setState(target[name], t);
+        }
+      }
+    }
+
+    function activeSpeakerAt(t) {
+      if (Array.isArray(story.beats)) {
+        for (const b of story.beats) {
+          if (t >= b.start && t <= b.end && b.speaker) return b.speaker;
+        }
+      }
+      return shots[activeShotIdx]?.speaker || null;
+    }
+
+    function activateShot(idx) {
+      if (!story || idx === activeShotIdx) return;
+      activeShotIdx = idx;
+      const sh = shots[idx];
+
+      while (scene.children.length > 0) scene.remove(scene.children[0]);
+      activeChars = [];
+      activeBuilt = null;
+      transits.length = 0;
+
+      light.applyLighting(scene, sh.mood || story.mood || 'warm_day', {
+        clayMode,
+        shadowSize: mode === 'final' ? 1024 : 512,
+      });
+
+      if (sh.sceneModule && moduleCache.has(sh.sceneModule)) {
+        const mod = moduleCache.get(sh.sceneModule);
+        activeBuilt = mod.buildScene({
+          THREE,
+          scene,
+          paint,
+          light,
+          shapes,
+          makeCharacter,
+          attachToParent,
+          attachLightBeam,
+          groundAtY,
+          startTransit,
+          shot: sh,
+          story,
+          clayMode,
+        });
+      } else {
+        const wObj = buildDioramaWorld(scene, {
+          biome: sh.biome || story.biome || 'autumn_valley',
+          clayMode,
+          seed: sh.seed ?? story.seed ?? (77 + idx * 13),
+          signText: sh.signText !== undefined ? sh.signText : (story.signText || null),
+        });
+        (sh.characters || story.characters || []).forEach((c, i) => makeCharacter(c, i));
+        activeBuilt = { update(t) { wObj.update(t); } };
+      }
+
+      activeRig = new StorybookCameraRig(camera, sh.cameraKeyframes || story.cameraKeyframes || [], {
+        sway: mode === 'still' ? 0 : 0.022,
+      });
+
+      if (!clayMode) {
+        applyColorGrade(stage, { ...(story.colorGrade || {}), ...(sh.colorGrade || {}) });
+      }
+    }
+
+    function findShotIndex(t) {
+      for (let i = 0; i < shots.length; i++) {
+        const s = shots[i];
+        const isLast = i === shots.length - 1;
+        if (t >= (s.start ?? 0) && (t < (s.end ?? Infinity) || isLast)) return i;
+      }
+      return 0;
+    }
+
+    async function load(data) {
+      story = data;
+      shots = buildShotList(data);
+      activeShotIdx = -1;
+      await preloadShotModules(shots);
+
+      if (!capLayer && mode !== 'clay') {
+        capLayer = createCaptions(stage, { fontSize: Math.round(54 * (w / 720)), yRatio: 0.70 });
+      }
+      activateShot(0);
+      window.__renderAtTime(0);
+      window.__READY__ = true;
+    }
+
+    window.__loadStory = load;
+    window.__renderAtTime = (t) => {
+      if (!story || shots.length === 0) return;
+
+      const sIdx = findShotIndex(t);
+      if (sIdx !== activeShotIdx) activateShot(sIdx);
+      const sh = shots[sIdx];
+      const sStart = sh.start ?? 0;
+      const shotDur = Math.max(0.1, (sh.end ?? story.duration ?? 15) - sStart);
+      const localT = Math.max(0, t - sStart);
+      const localU = Math.max(0, Math.min(1, localT / shotDur));
+
+      // Deterministic state precedence: shot defaults -> beat overrides at t.
+      applyShotStates(t);
+
+      const activeSpeaker = activeSpeakerAt(t);
+
+      let isCaptionSpeaking = false;
+      if (Array.isArray(story.captions)) {
+        isCaptionSpeaking = story.captions.some((c) => t >= c.start && t <= c.end);
+      }
+
+      if (activeRig) activeRig.update(localU, t);
+      if (activeBuilt && typeof activeBuilt.update === 'function') {
+        activeBuilt.update(t, localT, localU, camera, isCaptionSpeaking);
+      }
+
+      // Per-character lip-sync: ONLY the character actually speaking moves their mouth.
+      for (const ch of activeChars) {
+        const shouldTalk = isCaptionSpeaking && (
+          ch.config.talking === true ||
+          activeSpeaker === ch.config.name ||
+          (Array.isArray(sh.speakers) && sh.speakers.includes(ch.config.name))
+        );
+        ch.update(t, camera, shouldTalk);
+      }
+
+      // Prop hand-offs: arc from hand A → hand B; props lock to hands outside the window.
+      updateTransits(t);
+
+      if (capLayer && mode !== 'clay') capLayer.update(story.captions || [], t);
+      renderer.render(scene, camera);
+    };
+
+    window.__READY__ = true;
+  </script>
+</body>
+</html>

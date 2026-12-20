@@ -1,0 +1,11 @@
+{
+  "name": "rick-style-short-cpu-engine",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Zero-Blender CPU-only Linux 3D painted-diorama + vinyl-card character engine (Three.js + Playwright SwiftShader)",
+  "dependencies": {
+    "three": "^0.170.0",
+    "playwright-core": "^1.49.0"
+  }
+}
